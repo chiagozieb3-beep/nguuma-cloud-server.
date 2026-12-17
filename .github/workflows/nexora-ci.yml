@@ -1,0 +1,23 @@
+name: NEXORA CI
+on:
+  push:
+    branches: [nexora-foundation]
+    paths: ['nexora/**', '.github/workflows/nexora-ci.yml']
+  pull_request:
+    paths: ['nexora/**', '.github/workflows/nexora-ci.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nexora
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nexora/package-lock.json
+      - run: npm install
+      - run: npm run build
