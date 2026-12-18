@@ -1,6 +1,5 @@
 export interface Env {
-  CF_ACCOUNT_ID: string;
-  CF_API_TOKEN: string;
+  AI: Ai;
   ANDROIDHARNESS_API_KEY: string;
   CF_MODEL?: string;
 }
@@ -65,7 +64,7 @@ function constantTimeEqual(a: string, b: string): boolean {
 function isAuthorized(request: Request, env: Env): boolean {
   if (!env.ANDROIDHARNESS_API_KEY) return false;
   const header = request.headers.get("authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
+  const match = /^Bearer\\s+(.+)$/i.exec(header);
   return Boolean(match && constantTimeEqual(match[1], env.ANDROIDHARNESS_API_KEY));
 }
 
@@ -84,7 +83,7 @@ function withSystemPolicy(messages: unknown[]): unknown[] {
     if (typeof current.content === "string") {
       copy[systemIndex] = {
         ...current,
-        content: `${SYSTEM_POLICY}\n\nAdditional client guidance:\n${current.content}`,
+        content: `${SYSTEM_POLICY}\\n\\nAdditional client guidance:\\n${current.content}`,
       };
       return copy;
     }
@@ -97,14 +96,7 @@ function withSystemPolicy(messages: unknown[]): unknown[] {
 function modelList(): Response {
   return json({
     object: "list",
-    data: [
-      {
-        id: CLIENT_MODEL,
-        object: "model",
-        created: 0,
-        owned_by: "project",
-      },
-    ],
+    data: [{ id: CLIENT_MODEL, object: "model", created: 0, owned_by: "project" }],
   });
 }
 
@@ -115,26 +107,21 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
-
     if (url.pathname === "/health" && request.method === "GET") {
-      return json({ status: "ok", service: "androidharness-cyber-ai" });
+      return json({ status: "ok", service: CLIENT_MODEL });
     }
-
     if (url.pathname === "/v1/models" && request.method === "GET") {
       if (!isAuthorized(request, env)) {
         return json({ error: { message: "Unauthorized", type: "authentication_error" } }, 401);
       }
       return modelList();
     }
-
     if (url.pathname !== "/v1/chat/completions") {
       return json({ error: { message: "Not found", type: "invalid_request_error" } }, 404);
     }
-
     if (request.method !== "POST") {
       return json({ error: { message: "Method not allowed", type: "invalid_request_error" } }, 405);
     }
-
     if (!isAuthorized(request, env)) {
       return json({ error: { message: "Unauthorized", type: "authentication_error" } }, 401);
     }
@@ -162,13 +149,11 @@ export default {
     if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
       return json({ error: { message: "A non-empty messages array is required", type: "invalid_request_error" } }, 400);
     }
-
-    if (!env.CF_ACCOUNT_ID || !env.CF_API_TOKEN) {
-      return json({ error: { message: "The upstream AI service is not configured", type: "server_error" } }, 503);
+    if (!env.AI || typeof env.AI.run !== "function") {
+      return json({ error: { message: "Workers AI binding is not configured", type: "server_error" } }, 503);
     }
 
     const model = env.CF_MODEL || DEFAULT_MODEL;
-    const upstreamUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/ai/v1/chat/completions`;
     const requestedMaxTokens = payload.max_tokens ?? payload.max_completion_tokens;
     const parsedMaxTokens =
       typeof requestedMaxTokens === "number" && Number.isFinite(requestedMaxTokens)
@@ -183,28 +168,16 @@ export default {
     delete upstreamPayload.max_completion_tokens;
 
     try {
-      const upstream = await fetch(upstreamUrl, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${env.CF_API_TOKEN}`,
-          "content-type": "application/json",
-          accept: request.headers.get("accept") ?? "application/json",
-        },
-        body: JSON.stringify(upstreamPayload),
-      });
-
+      const result = await env.AI.run(model, upstreamPayload as never);
       const headers = corsHeaders();
-      const contentType = upstream.headers.get("content-type");
-      if (contentType) headers.set("content-type", contentType);
-      const retryAfter = upstream.headers.get("retry-after");
-      if (retryAfter) headers.set("retry-after", retryAfter);
-
-      return new Response(upstream.body, {
-        status: upstream.status,
-        headers,
-      });
+      if (payload.stream === true && result instanceof ReadableStream) {
+        headers.set("content-type", "text/event-stream; charset=utf-8");
+        return new Response(result, { status: 200, headers });
+      }
+      headers.set("content-type", "application/json; charset=utf-8");
+      return new Response(JSON.stringify(result), { status: 200, headers });
     } catch {
-      return json({ error: { message: "Unable to reach the upstream AI service", type: "upstream_error" } }, 502);
+      return json({ error: { message: "Workers AI request failed", type: "upstream_error" } }, 502);
     }
   },
 };
