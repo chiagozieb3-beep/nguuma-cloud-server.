@@ -64,7 +64,7 @@ function constantTimeEqual(a: string, b: string): boolean {
 function isAuthorized(request: Request, env: Env): boolean {
   if (!env.ANDROIDHARNESS_API_KEY) return false;
   const header = request.headers.get("authorization") ?? "";
-  const match = /^Bearer\\s+(.+)$/i.exec(header);
+  const match = /^Bearer\s+(.+)$/i.exec(header);
   return Boolean(match && constantTimeEqual(match[1], env.ANDROIDHARNESS_API_KEY));
 }
 
@@ -83,7 +83,7 @@ function withSystemPolicy(messages: unknown[]): unknown[] {
     if (typeof current.content === "string") {
       copy[systemIndex] = {
         ...current,
-        content: `${SYSTEM_POLICY}\\n\\nAdditional client guidance:\\n${current.content}`,
+        content: `${SYSTEM_POLICY}\n\nAdditional client guidance:\n${current.content}`,
       };
       return copy;
     }
