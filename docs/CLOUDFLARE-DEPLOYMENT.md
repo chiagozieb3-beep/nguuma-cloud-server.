@@ -4,7 +4,7 @@ This repository includes a manual GitHub Actions deployment workflow. It is not 
 
 ## Required GitHub repository settings
 
-After the draft pull request has been reviewed and merged into `main`, open:
+After reviewing and merging the pull request into `main`, open:
 
 **Settings → Secrets and variables → Actions**
 
@@ -14,11 +14,10 @@ Create one repository variable:
 
 Create these repository secrets:
 
-- `CLOUDFLARE_API_TOKEN`: a deployment token scoped to the account with Workers Scripts: Edit and Account Settings: Read.
-- `WORKERS_AI_API_TOKEN`: a separate token with Workers AI: Read and Workers AI: Edit permissions.
+- `CLOUDFLARE_API_TOKEN`: a deployment token scoped to the account with Workers Scripts: Edit.
 - `ANDROIDHARNESS_API_KEY`: a random client key generated locally. In Termux, you can generate one with `openssl rand -hex 32`.
 
-Never paste these values into ChatGPT, commit them to Git, or include them in screenshots. Use separate deployment and runtime tokens so the Worker itself does not hold the deployment credential.
+The Worker uses a native Workers AI binding. It does not need a Cloudflare AI API token at runtime. Never paste secrets into ChatGPT, commit them to Git, or include them in screenshots.
 
 ## Run deployment
 
@@ -28,12 +27,12 @@ Never paste these values into ChatGPT, commit them to Git, or include them in sc
 4. Tick the confirmation that the account must remain on the Cloudflare Free plan.
 5. Run the workflow and inspect its logs.
 
-The workflow runs tests and typechecking first, deploys the Worker, then stores the three runtime values as Cloudflare Worker secrets. The deployment URL appears in the deploy logs.
+The workflow runs tests and typechecking first, deploys the Worker, then stores the AndroidHarness client key as a Worker secret. The deployment URL appears in the deploy logs.
 
 ## Free-plan protection
 
-The workflow has no paid-plan upgrade step. Cloudflare Workers AI's daily free allocation is finite. If it is exhausted, requests should fail until the daily reset; do not upgrade or add paid billing for this project.
+The workflow has no paid-plan upgrade step. Workers AI's Free allocation is finite. If it is exhausted, requests may fail until the daily reset; do not upgrade or add paid billing for this project.
 
 ## If signup or activation asks for a bank card
 
-Stop at that screen. The free inference quota is documented, but this project has not verified whether Cloudflare's account onboarding in your specific region will allow activation without a card. Do not add a card just to continue this project.
+Stop at that screen. Free inference allocation does not guarantee that account onboarding or activation in your region will work without a card. Do not add a card just to continue this project.
