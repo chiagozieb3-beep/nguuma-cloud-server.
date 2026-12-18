@@ -8,6 +8,8 @@ export interface Env {
 const DEFAULT_MODEL = "@cf/qwen/qwen3.8-27b";
 const CLIENT_MODEL = "androidharness-cyber-ai";
 const MAX_BODY_BYTES = 1_000_000;
+const DEFAULT_MAX_COMPLETION_TOKENS = 1024;
+const HARD_MAX_COMPLETION_TOKENS = 2048;
 
 const SYSTEM_POLICY = `You are CyberGuard, a careful cybersecurity assistant used through AndroidHarness.
 
@@ -167,11 +169,18 @@ export default {
 
     const model = env.CF_MODEL || DEFAULT_MODEL;
     const upstreamUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/ai/v1/chat/completions`;
-    const upstreamPayload = {
+    const requestedMaxTokens = payload.max_tokens ?? payload.max_completion_tokens;
+    const parsedMaxTokens =
+      typeof requestedMaxTokens === "number" && Number.isFinite(requestedMaxTokens)
+        ? Math.floor(requestedMaxTokens)
+        : DEFAULT_MAX_COMPLETION_TOKENS;
+    const upstreamPayload: Record<string, unknown> = {
       ...payload,
       model,
+      max_tokens: Math.max(1, Math.min(HARD_MAX_COMPLETION_TOKENS, parsedMaxTokens)),
       messages: withSystemPolicy(payload.messages),
     };
+    delete upstreamPayload.max_completion_tokens;
 
     try {
       const upstream = await fetch(upstreamUrl, {
