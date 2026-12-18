@@ -24,6 +24,6 @@ Do not submit secrets, private keys, passwords, session cookies, or confidential
 
 Cloudflare Workers AI documents a Free allocation of 10,000 Neurons per day. The limit resets at 00:00 UTC. Requests beyond the free allocation fail on the Free plan; this project must not automatically switch to paid billing. The actual number of messages possible depends on model choice, prompt length, output length, and usage.
 
-The configured Qwen model's listed per-token Neuron rates make the practical free daily message allowance limited. Monitor usage in the Cloudflare dashboard and stop using the service when the daily free allocation is exhausted.
+The configured Gemma 4 model is listed at 9,091 Neurons per million input tokens and 27,273 Neurons per million output tokens. A 10,000-Neuron daily allowance is roughly 1.1 million input tokens OR 366,000 output tokens if used exclusively for one side; real conversations mix input and output. Monitor usage in the Cloudflare dashboard and stop using the service when the daily free allocation is exhausted.
 
 There is no guarantee of unlimited, 24/7 free inference or stable capacity. If the free quota or model availability is insufficient, use a local GGUF fallback or wait for the next daily reset rather than enabling paid billing.
