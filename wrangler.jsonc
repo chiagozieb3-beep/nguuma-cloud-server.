@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "androidharness-cyber-ai",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "workers_dev": true,
+  "vars": {
+    "CF_MODEL": "@cf/qwen/qwen3.8-27b"
+  }
+}
