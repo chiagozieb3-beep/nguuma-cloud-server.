@@ -47,13 +47,7 @@ Use a Cloudflare API token with only the permissions required for Workers AI. Ge
 
 ## Deploy
 
-After reviewing the account's Free-plan status and configuring the secrets:
-
-```bash
-npm run deploy
-```
-
-Do not deploy until the Cloudflare account is connected and the user confirms the intended account and free-plan configuration.
+See [Cloudflare deployment](docs/CLOUDFLARE-DEPLOYMENT.md) for the manual GitHub Actions deployment workflow and required repository secrets. Deployment remains disabled until you merge the reviewed pull request, add your Cloudflare credentials as GitHub secrets, and explicitly confirm Free-plan-only deployment.
 
 ## AndroidHarness
 
