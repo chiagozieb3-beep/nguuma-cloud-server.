@@ -1,22 +1,33 @@
 # Model selection
 
-## Hosted primary: Qwen 3.8 27B
+## Hosted primary: Google Gemma 4 26B A4B
 
-Configured model ID: `@cf/qwen/qwen3.8-27b`
+Configured model ID: `@cf/google/gemma-4-26b-a4b-it`
 
-Why it is the primary candidate:
+This is the recommended primary for the $0 target because it has a substantially lower Neuron cost than Qwen 3.8 while retaining the capabilities AndroidHarness needs:
 
-- Cloudflare-hosted, so model weights do not consume the phone's RAM.
-- The current Cloudflare model page lists reasoning, function calling, vision, and a 262,144-token context window.
-- Cloudflare provides an OpenAI-compatible chat-completions API, which suits AndroidHarness custom endpoints.
-- The model is not among the named models that Cloudflare currently marks as requiring a paid billing method. This must be rechecked before deployment.
+- Cloudflare-hosted; model weights do not consume the phone's RAM.
+- Mixture-of-Experts model with 26B total parameters and 4B active per forward pass.
+- Cloudflare lists reasoning, function calling, vision, and a 256,000-token context window.
+- The model supports Cloudflare's OpenAI-compatible `/v1/chat/completions` endpoint.
+- Cloudflare currently lists it among models available on the Free plan.
 
-Important cost limitation:
+### Free quota arithmetic
 
-- Cloudflare Workers AI Free currently includes 10,000 Neurons per day, resetting at 00:00 UTC.
-- The listed Qwen 3.8 27B rate is 40,909 Neurons per million input tokens and 290,909 Neurons per million output tokens.
-- That is roughly 244,000 input tokens OR 34,000 output tokens per day if the entire allowance were used for only one side. Real use mixes input and output, so actual daily conversation volume is lower.
-- Exceeding the Free allocation causes requests to fail; this project must not enable paid billing automatically.
+Cloudflare Workers AI Free currently includes 10,000 Neurons per day, resetting at 00:00 UTC.
+
+Gemma 4 pricing is listed as:
+
+- 9,091 Neurons per million input tokens.
+- 27,273 Neurons per million output tokens.
+
+If the entire daily allocation were used for only input, that is about 1.1 million input tokens; if used for only output, about 366,000 output tokens. Real chats mix both, and other overhead or limits may apply. This is a finite daily allowance, not unlimited use. The gateway defaults to a 1,024-token response cap and enforces a 2,048-token hard maximum.
+
+## Alternative hosted model: Qwen 3.8 27B
+
+Model ID: `@cf/qwen/qwen3.8-27b`
+
+Qwen 3.8 also supports reasoning, function calling, vision, and a 262,144-token context. However, Cloudflare lists it at 40,909 Neurons per million input tokens and 290,909 per million output tokens. That makes it approximately 4.5 times more expensive for input and 10.7 times more expensive for output than Gemma 4 under the published Neuron rates. Keep it as a comparison candidate, not the default for the free-tier deployment.
 
 ## Local specialist candidate: CyberSec-Assistant-3B GGUF
 
@@ -28,7 +39,7 @@ It is a candidate for a later local or Codespaces benchmark, not the default clo
 
 ## Device and hosting decision
 
-The Android phone has limited memory, so it should be the AndroidHarness client/control surface. Do not attempt to load the 27B model on the phone. The 1.80 GB GGUF may also leave too little RAM for the Android OS and other apps on a device with roughly 2.8 GB total RAM.
+The Android phone has limited memory, so it should be the AndroidHarness client/control surface. Do not attempt to load either hosted model on the phone. The 1.80 GB local GGUF may also leave too little RAM for the Android OS and other apps on a device with roughly 2.8 GB total RAM.
 
 The existing 8 GB Codespaces environment is suitable for development and model evaluation only. Its free usage allowance and idle timeout do not make it a permanent 24/7 inference host.
 
