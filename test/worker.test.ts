@@ -1,32 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 
-const env: Env = {
-  CF_ACCOUNT_ID: "test-account",
-  CF_API_TOKEN: "test-cloudflare-token",
-  ANDROIDHARNESS_API_KEY: "test-client-key",
-};
+function makeEnv(run = vi.fn()) {
+  return {
+    AI: { run },
+    ANDROIDHARNESS_API_KEY: "test-client-key",
+  } as unknown as Env;
+}
 
 describe("AndroidHarness cybersecurity AI gateway", () => {
   it("exposes a simple health check without authentication", async () => {
-    const response = await worker.fetch(
-      new Request("https://example.test/health"),
-      env
-    );
-
+    const response = await worker.fetch(new Request("https://example.test/health"), makeEnv());
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      status: "ok",
-      service: "androidharness-cyber-ai",
-    });
+    expect(await response.json()).toEqual({ status: "ok", service: "androidharness-cyber-ai" });
   });
 
   it("rejects requests without the client API key", async () => {
-    const response = await worker.fetch(
-      new Request("https://example.test/v1/models"),
-      env
-    );
-
+    const response = await worker.fetch(new Request("https://example.test/v1/models"), makeEnv());
     expect(response.status).toBe(401);
   });
 
@@ -35,13 +25,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       new Request("https://example.test/v1/models", {
         headers: { authorization: "Bearer test-client-key" },
       }),
-      env
+      makeEnv(),
     );
-
-    const payload = (await response.json()) as {
-      data: Array<{ id: string }>;
-    };
-
+    const payload = (await response.json()) as { data: Array<{ id: string }> };
     expect(response.status).toBe(200);
     expect(payload.data[0]?.id).toBe("androidharness-cyber-ai");
   });
@@ -50,15 +36,11 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
         method: "POST",
-        headers: {
-          authorization: "Bearer test-client-key",
-          "content-type": "application/json",
-        },
+        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
         body: JSON.stringify({ messages: [] }),
       }),
-      env
+      makeEnv(),
     );
-
     expect(response.status).toBe(400);
   });
 
@@ -66,53 +48,54 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
         method: "POST",
-        headers: {
-          authorization: "Bearer test-client-key",
-          "content-type": "application/json",
-        },
+        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
         body: "{invalid",
       }),
-      env
+      makeEnv(),
     );
-
     expect(response.status).toBe(400);
   });
 
-  it("forwards chat requests with the configured model and system policy", async () => {
-    let forwarded: Record<string, unknown> | undefined;
-    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
-      forwarded = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return new Response(
-        JSON.stringify({ id: "test-response", choices: [{ message: { role: "assistant", content: "Safe test response" } }] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+  it("calls the native AI binding with the selected model and cybersecurity policy", async () => {
+    const run = vi.fn().mockResolvedValue({
+      id: "test-response",
+      object: "chat.completion",
+      choices: [{ index: 0, message: { role: "assistant", content: "Safe test response" }, finish_reason: "stop" }],
     });
-
-    try {
-      const response = await worker.fetch(
-        new Request("https://example.test/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            authorization: "Bearer test-client-key",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "any-client-alias",
-            messages: [{ role: "user", content: "How do I secure an APK?" }],
-            max_tokens: 9000,
-          }),
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "client-alias",
+          messages: [{ role: "user", content: "How do I secure an APK?" }],
+          max_tokens: 9000,
         }),
-        env,
-      );
+      }),
+      makeEnv(run),
+    );
 
-      expect(response.status).toBe(200);
-      expect(forwarded?.model).toBe("@cf/google/gemma-4-26b-a4b-it");
-      expect(forwarded?.max_tokens).toBe(2048);
-      const messages = forwarded?.messages as Array<{ role: string; content: string }>;
-      expect(messages[0]?.role).toBe("system");
-      expect(messages[0]?.content).toContain("authorized to test");
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(response.status).toBe(200);
+    expect(run).toHaveBeenCalledOnce();
+    expect(run.mock.calls[0]?.[0]).toBe("@cf/google/gemma-4-26b-a4b-it");
+    const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(forwarded.max_tokens).toBe(2048);
+    const messages = forwarded.messages as Array<{ role: string; content: string }>;
+    expect(messages[0]?.role).toBe("system");
+    expect(messages[0]?.content).toContain("authorized to test");
+    expect(await response.json()).toMatchObject({ choices: [{ message: { content: "Safe test response" } }] });
+  });
+
+  it("returns a server error if the AI binding throws", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("AI unavailable"));
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+      }),
+      makeEnv(run),
+    );
+    expect(response.status).toBe(502);
   });
 });
