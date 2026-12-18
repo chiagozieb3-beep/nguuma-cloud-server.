@@ -5,7 +5,7 @@ export interface Env {
   CF_MODEL?: string;
 }
 
-const DEFAULT_MODEL = "@cf/qwen/qwen3.8-27b";
+const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CLIENT_MODEL = "androidharness-cyber-ai";
 const MAX_BODY_BYTES = 1_000_000;
 const DEFAULT_MAX_COMPLETION_TOKENS = 1024;
