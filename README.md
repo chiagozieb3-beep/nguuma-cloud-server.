@@ -6,7 +6,7 @@ A small, stateless, OpenAI-compatible API gateway intended to connect AndroidHar
 
 **Scaffold created; deployment and live model testing are pending Cloudflare account setup.**
 
-- Primary hosted model: `@cf/qwen/qwen3.8-27b`
+- Primary hosted model: `@cf/google/gemma-4-26b-a4b-it`
 - AndroidHarness model alias: `androidharness-cyber-ai`
 - Runtime: Cloudflare Worker
 - API: `/v1/chat/completions`, `/v1/models`, `/health`
