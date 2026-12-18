@@ -106,7 +106,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       );
 
       expect(response.status).toBe(200);
-      expect(forwarded?.model).toBe("@cf/qwen/qwen3.8-27b");
+      expect(forwarded?.model).toBe("@cf/google/gemma-4-26b-a4b-it");
       expect(forwarded?.max_tokens).toBe(2048);
       const messages = forwarded?.messages as Array<{ role: string; content: string }>;
       expect(messages[0]?.role).toBe("system");
