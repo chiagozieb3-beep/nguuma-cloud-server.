@@ -77,7 +77,6 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
 
     expect(response.status).toBe(400);
   });
-});
 
   it("forwards chat requests with the configured model and system policy", async () => {
     let forwarded: Record<string, unknown> | undefined;
