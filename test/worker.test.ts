@@ -7,14 +7,11 @@ const env: Env = {
   ANDROIDHARNESS_API_KEY: "test-client-key",
 };
 
-const context = {} as ExecutionContext;
-
 describe("AndroidHarness cybersecurity AI gateway", () => {
   it("exposes a simple health check without authentication", async () => {
     const response = await worker.fetch(
       new Request("https://example.test/health"),
-      env,
-      context,
+      env
     );
 
     expect(response.status).toBe(200);
