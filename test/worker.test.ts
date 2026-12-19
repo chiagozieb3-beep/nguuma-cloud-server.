@@ -52,12 +52,18 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       makeEnv(),
     );
     const payload = (await response.json()) as {
-      data: Array<{ id: string; supported_parameters?: string[] }>;
+      data: Array<{
+        id: string;
+        supported_parameters?: string[];
+        architecture?: { input_modalities?: string[]; output_modalities?: string[] };
+      }>;
     };
     expect(response.status).toBe(200);
     expect(payload.data[0]?.id).toBe("androidharness-cyber-ai");
     expect(payload.data[0]?.supported_parameters).toContain("tools");
     expect(payload.data[0]?.supported_parameters).toContain("reasoning");
+    expect(payload.data[0]?.architecture?.input_modalities).toContain("image");
+    expect(payload.data[0]?.architecture?.input_modalities).toContain("text");
   });
 
   it("rejects an empty messages array", async () => {
@@ -112,6 +118,44 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(responseText).toBe(sse.join(""));
     expect(responseText).toContain("reasoning_content");
     expect(responseText).toContain("Here is the answer.");
+  });
+
+  it("forwards AndroidHarness data-URL images in both the message and Workers AI image field", async () => {
+    const base64 = "aGVsbG8=";
+    const imageUrl = `data:image/png;base64,${base64}`;
+    const sse = [
+      event({ id: "image-stream", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "The image contains a test pixel." }, finish_reason: null }] }),
+      event({ id: "image-stream", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      "data: [DONE]\n\n",
+    ];
+    const run = vi.fn().mockResolvedValue(makeSse(sse));
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: "What is in this screenshot?" },
+              { type: "image_url", image_url: { url: imageUrl } },
+            ],
+          }],
+          stream: true,
+          max_tokens: 256,
+        }),
+      }),
+      makeEnv(run),
+    );
+
+    expect(response.status).toBe(200);
+    const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(forwarded.stream).toBe(true);
+    expect(forwarded.image).toBe(base64);
+    const messages = forwarded.messages as Array<{ content: Array<{ type: string; image_url?: { url: string } }> }>;
+    expect(messages[1]?.content?.[1]?.type).toBe("image_url");
+    expect(messages[1]?.content?.[1]?.image_url?.url).toBe(imageUrl);
+    expect(await response.text()).toBe(sse.join(""));
   });
 
   it("preserves indexed tool-call deltas in the live stream for AndroidHarness", async () => {
@@ -233,6 +277,43 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       makeEnv(run),
     );
     expect(response.status).toBe(502);
+  });
+
+  it("returns the real free-allocation limit as HTTP 429 instead of masking it as HTTP 502", async () => {
+    const run = vi.fn().mockRejectedValue(
+      new Error("AiError: AiError: you have used up your daily free allocation of 10,000 neurons. (4006)"),
+    );
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: true }),
+      }),
+      makeEnv(run),
+    );
+
+    expect(response.status).toBe(429);
+    const payload = await response.json() as { error: { type: string; message: string } };
+    expect(payload.error.type).toBe("rate_limit_error");
+    expect(payload.error.message).toContain("resets at 00:00 UTC");
+  });
+
+  it("redacts image bytes from upstream diagnostic details", async () => {
+    const run = vi.fn().mockRejectedValue(
+      new Error("Invalid image data:image/png;base64,aGVsbG8= was rejected"),
+    );
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: false }),
+      }),
+      makeEnv(run),
+    );
+    const payload = await response.json() as { error: { detail: string } };
+    expect(response.status).toBe(502);
+    expect(payload.error.detail).not.toContain("aGVsbG8=");
+    expect(payload.error.detail).toContain("[image data omitted]");
   });
 
   it("returns an explicit error if the AI binding does not provide an SSE stream", async () => {
