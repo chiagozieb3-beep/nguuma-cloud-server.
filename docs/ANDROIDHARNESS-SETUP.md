@@ -48,7 +48,7 @@ Model list (requires the AndroidHarness API key):
 
 `GET https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/models`
 
-The model catalogue advertises `supported_parameters: ["tools"]` so clients can discover the verified function-calling capability.
+The model catalogue advertises `supported_parameters: ["tools", "reasoning"]` and `architecture.input_modalities: ["text", "image"]` so AndroidHarness can discover the verified capabilities.
 
 For the first device test, ask CyberGuard to call `list_dir` on the workspace root. Confirm the actual tool result appears before testing any shell command. A shell command may require a separate AndroidHarness permission approval; do not enable Full Access merely to make tool calling work.
 
