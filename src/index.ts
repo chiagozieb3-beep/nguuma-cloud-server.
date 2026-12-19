@@ -101,7 +101,7 @@ function modelList(): Response {
       object: "model",
       created: 0,
       owned_by: "project",
-      supported_parameters: ["tools"],
+      supported_parameters: ["tools", "reasoning"],
     }],
   });
 }
