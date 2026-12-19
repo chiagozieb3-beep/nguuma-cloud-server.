@@ -21,6 +21,6 @@ Do not submit secrets, private keys, passwords, session cookies, or confidential
 
 ## Free-tier limits
 
-Cloudflare Workers AI documents a limited Free allocation. The allowance and model pricing can change, and the exact current usage available on this account has not been verified. A daily free allowance is not unlimited inference. Monitor usage in the Cloudflare dashboard and stop using the service if the free allocation is exhausted.
+Cloudflare's current pricing documentation states that Workers Free includes 10,000 Workers AI Neurons per day, resetting at 00:00 UTC. The selected `@cf/google/gemma-4-26b-a4b-it` model is listed as available on Workers Free. Its published rate is 9,091 Neurons per million input tokens and 27,273 Neurons per million output tokens. As a rough illustration, a request using 1,000 input tokens and 1,000 output tokens consumes about 36.4 Neurons; actual consumption varies with prompt and response length. Once the daily free allocation is exhausted, further inference requests fail unless the account is upgraded. Do not upgrade this project. Monitor usage in the Cloudflare dashboard. See [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) and [Workers AI limits](https://developers.cloudflare.com/workers-ai/platform/limits/).
 
 There is no guarantee of unlimited, 24/7 free inference or stable capacity. If the free quota or model availability is insufficient, use a local GGUF fallback or wait for the next reset rather than enabling paid billing.
