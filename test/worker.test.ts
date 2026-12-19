@@ -8,12 +8,31 @@ function makeEnv(run = vi.fn()) {
   } as unknown as Env;
 }
 
+function makeSse(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+}
+
+function event(data: unknown): string {
+  return `data: ${JSON.stringify(data)}\n\n`;
+}
+
 function parseSse(responseText: string): Array<Record<string, unknown>> {
   return responseText
     .split("\n\n")
-    .filter((event) => event.startsWith("data: ") && event !== "data: [DONE]")
-    .map((event) => JSON.parse(event.slice(6)) as Record<string, unknown>);
+    .filter((part) => part.startsWith("data: ") && part !== "data: [DONE]")
+    .map((part) => JSON.parse(part.slice(6)) as Record<string, unknown>);
 }
+
+const authHeaders = {
+  authorization: "Bearer test-client-key",
+  "content-type": "application/json",
+};
 
 describe("AndroidHarness cybersecurity AI gateway", () => {
   it("exposes a simple health check without authentication", async () => {
@@ -27,11 +46,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(response.status).toBe(401);
   });
 
-  it("advertises the configured model and its tool capability", async () => {
+  it("advertises the configured model and both tool and reasoning capabilities", async () => {
     const response = await worker.fetch(
-      new Request("https://example.test/v1/models", {
-        headers: { authorization: "Bearer test-client-key" },
-      }),
+      new Request("https://example.test/v1/models", { headers: { authorization: "Bearer test-client-key" } }),
       makeEnv(),
     );
     const payload = (await response.json()) as {
@@ -46,9 +63,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
   it("rejects an empty messages array", async () => {
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
-        body: JSON.stringify({ messages: [] }),
+        method: "POST", headers: authHeaders, body: JSON.stringify({ messages: [] }),
       }),
       makeEnv(),
     );
@@ -58,38 +73,27 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
   it("rejects malformed JSON", async () => {
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
-        body: "{invalid",
+        method: "POST", headers: authHeaders, body: "{invalid",
       }),
       makeEnv(),
     );
     expect(response.status).toBe(400);
   });
 
-  it("returns SSE text chunks when AndroidHarness requests streaming", async () => {
-    const run = vi.fn().mockResolvedValue({
-      id: "test-response",
-      object: "chat.completion",
-      choices: [{
-        index: 0,
-        message: {
-          role: "assistant",
-          content: "Safe test response",
-          reasoning: "private reasoning",
-          reasoning_content: "private reasoning content",
-        },
-        finish_reason: "stop",
-      }],
-    });
+  it("passes through genuine reasoning and answer SSE chunks as they stream", async () => {
+    const sse = [
+      event({ id: "stream-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "Working through the problem. " }, finish_reason: null }] }),
+      event({ id: "stream-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "Here is the answer." }, finish_reason: null }] }),
+      event({ id: "stream-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      "data: [DONE]\n\n",
+    ];
+    const run = vi.fn().mockResolvedValue(makeSse(sse));
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        method: "POST", headers: authHeaders,
         body: JSON.stringify({
-          model: "client-alias",
-          messages: [{ role: "user", content: "How do I secure an APK?" }],
-          max_tokens: 9000,
+          messages: [{ role: "user", content: "Explain secure APK signing." }],
+          max_tokens: 12000,
           stream: true,
         }),
       }),
@@ -101,36 +105,43 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(run).toHaveBeenCalledOnce();
     expect(run.mock.calls[0]?.[0]).toBe("@cf/google/gemma-4-26b-a4b-it");
     const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(forwarded.max_tokens).toBe(2048);
-    expect(forwarded.stream).toBe(false);
-    const events = parseSse(await response.text());
-    const first = events[0] as { choices: Array<{ delta: Record<string, unknown> }> };
-    expect(first.choices[0]?.delta.content).toBe("Safe test response");
-    expect(JSON.stringify(events)).not.toContain("private reasoning");
+    expect(forwarded.max_tokens).toBe(8192);
+    expect(forwarded.stream).toBe(true);
+    expect(forwarded.chat_template_kwargs).toEqual({ enable_thinking: true });
+    const responseText = await response.text();
+    expect(responseText).toBe(sse.join(""));
+    expect(responseText).toContain("reasoning_content");
+    expect(responseText).toContain("Here is the answer.");
   });
 
-  it("preserves tool-only completions and emits an AndroidHarness-compatible tool-call SSE event", async () => {
-    const toolCall = {
-      id: "call_test_123",
-      type: "function",
-      function: {
-        name: "list_dir",
-        arguments: "{\"path\":\".\"}",
-      },
-    };
-    const run = vi.fn().mockResolvedValue({
-      id: "tool-response",
-      object: "chat.completion",
+  it("preserves indexed tool-call deltas in the live stream for AndroidHarness", async () => {
+    const toolChunk = {
+      id: "tool-stream",
+      object: "chat.completion.chunk",
       choices: [{
         index: 0,
-        message: { role: "assistant", content: null, tool_calls: [toolCall] },
-        finish_reason: "tool_calls",
+        delta: {
+          tool_calls: [{
+            index: 0,
+            id: "call_test_123",
+            type: "function",
+            function: { name: "list_dir", arguments: "{\"path\":\".\"}" },
+          }],
+        },
+        finish_reason: null,
       }],
-    });
+    };
+    const finishChunk = {
+      id: "tool-stream",
+      object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+    };
+    const sse = [event(toolChunk), event(finishChunk), "data: [DONE]\n\n"];
+    const run = vi.fn().mockResolvedValue(makeSse(sse));
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
         method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        headers: authHeaders,
         body: JSON.stringify({
           messages: [{ role: "user", content: "List the workspace root." }],
           tools: [{
@@ -153,70 +164,86 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/event-stream");
     const responseText = await response.text();
-    const events = parseSse(responseText);
-    const first = events[0] as {
-      choices: Array<{ delta: { tool_calls: Array<{ index: number; id: string; function: { name: string; arguments: string } }> } }>;
-    };
-    expect(first.choices[0]?.delta.tool_calls[0]).toEqual({
-      ...toolCall,
-      index: 0,
-    });
-    const final = events[1] as { choices: Array<{ finish_reason: string }> };
-    expect(final.choices[0]?.finish_reason).toBe("tool_calls");
-    expect(responseText).not.toContain("upstream_empty_response");
+    expect(responseText).toBe(sse.join(""));
+    expect(responseText).toContain('"index":0');
+    expect(responseText).toContain('"finish_reason":"tool_calls"');
+    const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(forwarded.stream).toBe(true);
+    expect(forwarded.tool_choice).toBe("auto");
+    expect(forwarded.tools).toBeDefined();
+    expect(forwarded.chat_template_kwargs).toEqual({ enable_thinking: true });
   });
 
-  it("keeps non-streaming JSON compatibility for clients that explicitly request it", async () => {
+  it("keeps non-streaming JSON compatibility and does not strip reasoning summary fields", async () => {
     const run = vi.fn().mockResolvedValue({
       id: "json-response",
-      choices: [{ message: { role: "assistant", content: "JSON response" }, finish_reason: "stop" }],
+      choices: [{
+        message: {
+          role: "assistant",
+          content: "JSON response",
+          reasoning_content: "provider reasoning summary",
+        },
+        finish_reason: "stop",
+      }],
     });
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        method: "POST", headers: authHeaders,
         body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: false }),
       }),
       makeEnv(run),
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect((await response.json() as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content)
-      .toBe("JSON response");
+    const json = await response.json() as {
+      choices: Array<{ message: { content: string; reasoning_content: string } }>;
+    };
+    expect(json.choices[0]?.message.content).toBe("JSON response");
+    expect(json.choices[0]?.message.reasoning_content).toBe("provider reasoning summary");
+    const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(forwarded.stream).toBe(false);
+    expect(forwarded.chat_template_kwargs).toEqual({ enable_thinking: true });
   });
 
-  it("normalizes Workers AI response-string fallbacks for streaming clients", async () => {
+  it("normalizes Workers AI response-string fallbacks for non-streaming clients", async () => {
     const run = vi.fn().mockResolvedValue({
       response: "Fallback answer",
       usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
     });
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
-        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: true }),
+        method: "POST", headers: authHeaders,
+        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: false }),
       }),
       makeEnv(run),
     );
 
     expect(response.status).toBe(200);
-    const events = parseSse(await response.text());
-    const first = events[0] as { choices: Array<{ delta: { content: string } }> };
-    expect(first.choices[0]?.delta.content).toBe("Fallback answer");
+    const payload = await response.json() as { choices: Array<{ message: { content: string } }> };
+    expect(payload.choices[0]?.message.content).toBe("Fallback answer");
   });
 
   it("returns a server error if the AI binding throws", async () => {
     const run = vi.fn().mockRejectedValue(new Error("AI unavailable"));
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
-        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+        method: "POST", headers: authHeaders, body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
       }),
       makeEnv(run),
     );
     expect(response.status).toBe(502);
+  });
+
+  it("returns an explicit error if the AI binding does not provide an SSE stream", async () => {
+    const run = vi.fn().mockResolvedValue({ response: "not a stream" });
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST", headers: authHeaders, body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: true }),
+      }),
+      makeEnv(run),
+    );
+    expect(response.status).toBe(502);
+    expect((await response.json() as { error: { type: string } }).error.type).toBe("upstream_stream_error");
   });
 });
