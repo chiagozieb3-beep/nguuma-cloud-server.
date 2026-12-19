@@ -29,4 +29,4 @@ Chat completions (requires the key):
 
 `POST https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/chat/completions`
 
-The gateway forwards chat requests to Cloudflare Workers AI. Streaming behavior, actual model inference, and compatibility with the installed AndroidHarness 4.0 build still need to be tested from the device.
+The gateway forwards chat requests to Cloudflare Workers AI and currently returns non-streaming JSON responses. It strips model reasoning fields before returning the assistant answer. Turn off streaming in AndroidHarness for the first connection test. Actual end-to-end compatibility with the installed AndroidHarness 4.0 build still needs to be verified from the device.
