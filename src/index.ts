@@ -219,18 +219,48 @@ function completionResponse(result: unknown, payload: Record<string, unknown>): 
   return payload.stream === true ? streamCompletion(safeResult) : json(safeResult);
 }
 
-function hasUserVisibleResult(result: unknown): boolean {
-  if (typeof result !== "object" || result === null || !("choices" in result)) return false;
-  const choices = (result as { choices?: unknown }).choices;
-  if (!Array.isArray(choices) || choices.length === 0) return false;
-  const first = choices[0];
-  if (typeof first !== "object" || first === null) return false;
-  const message = (first as { message?: unknown }).message;
-  if (typeof message !== "object" || message === null) return false;
-  const record = message as { content?: unknown; tool_calls?: unknown };
-  const hasText = typeof record.content === "string" && record.content.trim().length > 0;
-  const hasToolCalls = Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
-  return hasText || hasToolCalls;
+function normalizeCompletion(result: unknown): Completion | null {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
+  const record = result as Record<string, unknown>;
+  const safeResult = sanitizeCompletion(result) as Completion;
+  const choices = record.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const first = choices[0];
+    if (typeof first === "object" && first !== null) {
+      const message = (first as { message?: unknown }).message;
+      if (typeof message === "object" && message !== null) {
+        const output = message as { content?: unknown; tool_calls?: unknown };
+        const hasText = typeof output.content === "string" && output.content.trim().length > 0;
+        const hasToolCalls = Array.isArray(output.tool_calls) && output.tool_calls.length > 0;
+        if (hasText || hasToolCalls) return safeResult;
+      }
+    }
+  }
+
+  // Some Workers AI model routes return a plain response/result string instead
+  // of a Chat Completions choices array. Normalize that fallback for clients.
+  const fallbackText =
+    typeof record.response === "string"
+      ? record.response
+      : typeof record.result === "string"
+        ? record.result
+        : "";
+  if (!fallbackText.trim()) return null;
+
+  return {
+    id: typeof record.id === "string" ? record.id : `cyberguard-${Date.now()}`,
+    object: "chat.completion",
+    created: typeof record.created === "number" ? record.created : Math.floor(Date.now() / 1000),
+    model: CLIENT_MODEL,
+    choices: [{
+      index: 0,
+      message: { role: "assistant", content: fallbackText },
+      finish_reason: "stop",
+    }],
+    usage: typeof record.usage === "object" && record.usage !== null
+      ? record.usage as Record<string, unknown>
+      : undefined,
+  };
 }
 
 export default {
@@ -311,11 +341,11 @@ export default {
 
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
-      const safeResult = sanitizeCompletion(result);
-      if (!hasUserVisibleResult(safeResult)) {
+      const normalized = normalizeCompletion(result);
+      if (!normalized) {
         return json({ error: { message: "The AI model returned no user-visible text or tool calls", type: "upstream_empty_response" } }, 502);
       }
-      return completionResponse(safeResult, payload);
+      return completionResponse(normalized, payload);
     } catch {
       return json({ error: { message: "Workers AI request failed", type: "upstream_error" } }, 502);
     }
