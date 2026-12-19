@@ -17,7 +17,7 @@ A stateless, OpenAI-compatible gateway connecting AndroidHarness 4.1 to Cloudfla
 - Storage: stateless; no conversation database
 - Intended use: defensive security and authorized lab/CTF learning and testing
 
-The gateway passes through native Workers AI SSE streams when AndroidHarness 4.1 sends `stream: true`, enabling Gemma 4's native thinking mode and preserving provider reasoning summaries, incremental answer text, and structured tool-call deltas. It advertises both `tools` and `reasoning` in the model catalogue, but the badges are only capability metadata: actual thinking depends on the native model request settings and stream. AndroidHarness itself remains responsible for tool permissions, tool execution, and its Code-mode task list (`todo_write`).
+The gateway passes through native Workers AI SSE streams when AndroidHarness 4.1 sends `stream: true`, enabling Gemma 4's native thinking mode and preserving provider reasoning summaries, incremental answer text, and structured tool-call deltas. The catalogue advertises `tools` and `reasoning`, and declares `architecture.input_modalities: ["text", "image"]` for AndroidHarness vision discovery. The Worker preserves OpenAI image URL data parts and maps the first base64 image into the top-level `image` input expected by Workers AI's multimodal Messages schema. AndroidHarness itself remains responsible for tool permissions, tool execution, and its Code-mode task list (`todo_write`).
 
 ## Free-plan constraint
 
