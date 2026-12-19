@@ -17,7 +17,7 @@ A stateless, OpenAI-compatible gateway connecting AndroidHarness 4.1 to Cloudfla
 - Storage: stateless; no conversation database
 - Intended use: defensive security and authorized lab/CTF learning and testing
 
-The gateway implements the OpenAI-compatible SSE response format required by AndroidHarness 4.1 when the client sends `stream: true`. It preserves structured function calls even when the assistant's ordinary message content is empty, and advertises tool support in its model catalogue. AndroidHarness itself remains responsible for tool permissions and execution.
+The gateway passes through native Workers AI SSE streams when AndroidHarness 4.1 sends `stream: true`, enabling Gemma 4's native thinking mode and preserving provider reasoning summaries, incremental answer text, and structured tool-call deltas. It advertises both `tools` and `reasoning` in the model catalogue, but the badges are only capability metadata: actual thinking depends on the native model request settings and stream. AndroidHarness itself remains responsible for tool permissions, tool execution, and its Code-mode task list (`todo_write`).
 
 ## Free-plan constraint
 
