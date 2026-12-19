@@ -64,7 +64,7 @@ function constantTimeEqual(a: string, b: string): boolean {
 function isAuthorized(request: Request, env: Env): boolean {
   if (!env.ANDROIDHARNESS_API_KEY) return false;
   const header = request.headers.get("authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
+  const match = /^Bearer\\s+(.+)$/i.exec(header);
   return Boolean(match && constantTimeEqual(match[1], env.ANDROIDHARNESS_API_KEY));
 }
 
@@ -83,7 +83,7 @@ function withSystemPolicy(messages: unknown[]): unknown[] {
     if (typeof current.content === "string") {
       copy[systemIndex] = {
         ...current,
-        content: `${SYSTEM_POLICY}\n\nAdditional client guidance:\n${current.content}`,
+        content: `${SYSTEM_POLICY}\\n\\nAdditional client guidance:\\n${current.content}`,
       };
       return copy;
     }
@@ -96,9 +96,38 @@ function withSystemPolicy(messages: unknown[]): unknown[] {
 function modelList(): Response {
   return json({
     object: "list",
-    data: [{ id: CLIENT_MODEL, object: "model", created: 0, owned_by: "project" }],
+    data: [{
+      id: CLIENT_MODEL,
+      object: "model",
+      created: 0,
+      owned_by: "project",
+      supported_parameters: ["tools"],
+    }],
   });
 }
+
+type Completion = {
+  id?: string;
+  created?: number;
+  model?: string;
+  choices?: Array<{
+    index?: number;
+    finish_reason?: string | null;
+    message?: {
+      role?: string;
+      content?: unknown;
+      tool_calls?: Array<{
+        id?: string;
+        type?: string;
+        function?: { name?: string; arguments?: unknown };
+        [key: string]: unknown;
+      }>;
+      [key: string]: unknown;
+    };
+  }>;
+  usage?: Record<string, unknown>;
+  [key: string]: unknown;
+};
 
 function sanitizeCompletion(result: unknown): unknown {
   if (typeof result !== "object" || result === null || !("choices" in result)) {
@@ -122,6 +151,86 @@ function sanitizeCompletion(result: unknown): unknown {
       return { ...record, message: safeMessage };
     }),
   };
+}
+
+/**
+ * AndroidHarness 4.1's OpenAI-compatible provider consumes SSE deltas.
+ * A complete Workers AI response is converted into a small, standards-shaped
+ * event sequence. Tool calls are emitted as one complete delta each; the
+ * provider accumulates them and only dispatches them on the final finish chunk.
+ */
+function streamCompletion(result: Completion): Response {
+  const choice = result.choices?.[0] ?? {};
+  const message = choice.message ?? {};
+  const id = typeof result.id === "string" ? result.id : `cyberguard-${Date.now()}`;
+  const created = typeof result.created === "number" ? result.created : Math.floor(Date.now() / 1000);
+  const model = typeof result.model === "string" ? result.model : CLIENT_MODEL;
+  const delta: Record<string, unknown> = { role: "assistant" };
+
+  if (typeof message.content === "string" && message.content.length > 0) {
+    delta.content = message.content;
+  }
+
+  if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+    delta.tool_calls = message.tool_calls.map((call, index) => ({
+      ...call,
+      index,
+      type: typeof call.type === "string" ? call.type : "function",
+    }));
+  }
+
+  const finishReason =
+    typeof choice.finish_reason === "string"
+      ? choice.finish_reason
+      : Array.isArray(message.tool_calls) && message.tool_calls.length > 0
+        ? "tool_calls"
+        : "stop";
+
+  const first = {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    choices: [{ index: 0, delta, finish_reason: null }],
+  };
+  const last: Record<string, unknown> = {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+  };
+  if (result.usage && typeof result.usage === "object") last.usage = result.usage;
+
+  const body =
+    `data: ${JSON.stringify(first)}\\n\\n` +
+    `data: ${JSON.stringify(last)}\\n\\n` +
+    "data: [DONE]\\n\\n";
+
+  const headers = corsHeaders();
+  headers.set("content-type", "text/event-stream; charset=utf-8");
+  headers.set("cache-control", "no-cache, no-transform");
+  headers.set("x-accel-buffering", "no");
+  return new Response(body, { status: 200, headers });
+}
+
+function completionResponse(result: unknown, payload: Record<string, unknown>): Response {
+  const safeResult = sanitizeCompletion(result) as Completion;
+  return payload.stream === true ? streamCompletion(safeResult) : json(safeResult);
+}
+
+function hasUserVisibleResult(result: unknown): boolean {
+  if (typeof result !== "object" || result === null || !("choices" in result)) return false;
+  const choices = (result as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return false;
+  const first = choices[0];
+  if (typeof first !== "object" || first === null) return false;
+  const message = (first as { message?: unknown }).message;
+  if (typeof message !== "object" || message === null) return false;
+  const record = message as { content?: unknown; tool_calls?: unknown };
+  const hasText = typeof record.content === "string" && record.content.trim().length > 0;
+  const hasToolCalls = Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
+  return hasText || hasToolCalls;
 }
 
 export default {
@@ -202,7 +311,11 @@ export default {
 
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
-      return json(sanitizeCompletion(result));
+      const safeResult = sanitizeCompletion(result);
+      if (!hasUserVisibleResult(safeResult)) {
+        return json({ error: { message: "The AI model returned no user-visible text or tool calls", type: "upstream_empty_response" } }, 502);
+      }
+      return completionResponse(safeResult, payload);
     } catch {
       return json({ error: { message: "Workers AI request failed", type: "upstream_error" } }, 502);
     }
