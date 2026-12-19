@@ -1,10 +1,10 @@
 # AndroidHarness Cybersecurity AI
 
-A stateless, OpenAI-compatible gateway connecting AndroidHarness to Cloudflare Workers AI.
+A stateless, OpenAI-compatible gateway connecting AndroidHarness 4.1 to Cloudflare Workers AI.
 
 ## Current project status
 
-**Worker deployed to Cloudflare; client authentication configured; AndroidHarness end-to-end testing remains pending.**
+**Worker deployed to Cloudflare; gateway source and compatibility tests are maintained on this branch. Device-level end-to-end testing remains in progress.**
 
 - Worker: `androidharness-cyber-ai`
 - Public endpoint: `https://androidharness-cyber-ai.chiagozieb3.workers.dev`
@@ -15,9 +15,9 @@ A stateless, OpenAI-compatible gateway connecting AndroidHarness to Cloudflare W
 - Client authentication: dedicated bearer secret stored in Cloudflare
 - No runtime Cloudflare AI token is required; the Worker calls `env.AI.run()`
 - Storage: stateless; no conversation database
-- Intended use: defensive security and authorized offensive testing in labs/CTFs
+- Intended use: defensive security and authorized lab/CTF learning and testing
 
-The GitHub CI test and typecheck workflow passed for the latest gateway code. A public live inference test and connection from the installed AndroidHarness app have not yet been completed.
+The gateway implements the OpenAI-compatible SSE response format required by AndroidHarness 4.1 when the client sends `stream: true`. It preserves structured function calls even when the assistant's ordinary message content is empty, and advertises tool support in its model catalogue. AndroidHarness itself remains responsible for tool permissions and execution.
 
 ## Free-plan constraint
 
