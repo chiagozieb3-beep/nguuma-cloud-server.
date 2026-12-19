@@ -40,6 +40,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(response.status).toBe(200);
     expect(payload.data[0]?.id).toBe("androidharness-cyber-ai");
     expect(payload.data[0]?.supported_parameters).toContain("tools");
+    expect(payload.data[0]?.supported_parameters).toContain("reasoning");
   });
 
   it("rejects an empty messages array", async () => {
