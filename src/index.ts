@@ -100,6 +100,30 @@ function modelList(): Response {
   });
 }
 
+function sanitizeCompletion(result: unknown): unknown {
+  if (typeof result !== "object" || result === null || !("choices" in result)) {
+    return result;
+  }
+  const choices = (result as { choices?: unknown }).choices;
+  if (!Array.isArray(choices)) return result;
+
+  return {
+    ...result,
+    choices: choices.map((choice) => {
+      if (typeof choice !== "object" || choice === null) return choice;
+      const record = choice as Record<string, unknown>;
+      const message = record.message;
+      if (typeof message !== "object" || message === null) return choice;
+      const safeMessage = Object.fromEntries(
+        Object.entries(message).filter(
+          ([key]) => !["reasoning", "reasoning_content", "analysis"].includes(key),
+        ),
+      );
+      return { ...record, message: safeMessage };
+    }),
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -163,19 +187,14 @@ export default {
       ...payload,
       model,
       max_tokens: Math.max(1, Math.min(HARD_MAX_COMPLETION_TOKENS, parsedMaxTokens)),
+      stream: false,
       messages: withSystemPolicy(payload.messages),
     };
     delete upstreamPayload.max_completion_tokens;
 
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
-      const headers = corsHeaders();
-      if (payload.stream === true && result instanceof ReadableStream) {
-        headers.set("content-type", "text/event-stream; charset=utf-8");
-        return new Response(result, { status: 200, headers });
-      }
-      headers.set("content-type", "application/json; charset=utf-8");
-      return new Response(JSON.stringify(result), { status: 200, headers });
+      return json(sanitizeCompletion(result));
     } catch {
       return json({ error: { message: "Workers AI request failed", type: "upstream_error" } }, 502);
     }
