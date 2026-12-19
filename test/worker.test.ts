@@ -186,6 +186,26 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       .toBe("JSON response");
   });
 
+  it("normalizes Workers AI response-string fallbacks for streaming clients", async () => {
+    const run = vi.fn().mockResolvedValue({
+      response: "Fallback answer",
+      usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+    });
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer test-client-key", "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: true }),
+      }),
+      makeEnv(run),
+    );
+
+    expect(response.status).toBe(200);
+    const events = parseSse(await response.text());
+    const first = events[0] as { choices: Array<{ delta: { content: string } }> };
+    expect(first.choices[0]?.delta.content).toBe("Fallback answer");
+  });
+
   it("returns a server error if the AI binding throws", async () => {
     const run = vi.fn().mockRejectedValue(new Error("AI unavailable"));
     const response = await worker.fetch(
