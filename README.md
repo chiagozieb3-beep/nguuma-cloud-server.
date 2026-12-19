@@ -1,28 +1,27 @@
 # AndroidHarness Cybersecurity AI
 
-A small, stateless, OpenAI-compatible API gateway intended to connect AndroidHarness to Cloudflare Workers AI.
+A stateless, OpenAI-compatible gateway connecting AndroidHarness to Cloudflare Workers AI.
 
 ## Current project status
 
-**Scaffold created; deployment and live model testing are pending.**
+**Worker deployed to Cloudflare; client authentication configured; AndroidHarness end-to-end testing remains pending.**
 
+- Worker: `androidharness-cyber-ai`
+- Public endpoint: `https://androidharness-cyber-ai.chiagozieb3.workers.dev`
 - Primary hosted model: `@cf/google/gemma-4-26b-a4b-it`
 - AndroidHarness model alias: `androidharness-cyber-ai`
 - Runtime: Cloudflare Worker with native Workers AI binding
 - API: `/v1/chat/completions`, `/v1/models`, `/health`
-- Client authentication: a dedicated bearer API key
+- Client authentication: dedicated bearer secret stored in Cloudflare
 - No runtime Cloudflare AI token is required; the Worker calls `env.AI.run()`
 - Storage: stateless; no conversation database
 - Intended use: defensive security and authorized offensive testing in labs/CTFs
 
-## Requirements
+The GitHub CI test and typecheck workflow passed for the latest gateway code. A public live inference test and connection from the installed AndroidHarness app have not yet been completed.
 
-- Node.js 20 or newer
-- A Cloudflare account with Workers AI available
-- A Cloudflare API token for deployment
-- A separate random API key for AndroidHarness
+## Free-plan constraint
 
-The project is designed to remain on Cloudflare's Free allocation. Do not activate paid usage for this project without an explicit decision. Free inference is limited and is not unlimited hosting.
+The Cloudflare account owner confirmed the account remains on the Free plan. No paid-plan upgrade was made. Workers AI free usage is finite; the service is not unlimited. If free usage is exhausted, stop and wait for reset rather than enabling paid billing.
 
 ## Local development
 
@@ -33,19 +32,13 @@ npm run typecheck
 npm run dev
 ```
 
-## Configure secrets
+## Secrets
 
-Set the AndroidHarness client key using Wrangler, never by committing it:
+The deployed Worker has a secret named `ANDROIDHARNESS_API_KEY`. Never commit it or expose it in screenshots. For a new deployment, configure the secret through Wrangler or the Cloudflare dashboard.
 
-```bash
-npx wrangler secret put ANDROIDHARNESS_API_KEY
-```
+## Deploy and maintain
 
-Keep the deployment token and client key private.
-
-## Deploy
-
-See [Cloudflare deployment](docs/CLOUDFLARE-DEPLOYMENT.md) for the manual GitHub Actions deployment workflow and required repository settings. Deployment remains disabled until you merge the reviewed pull request, add the required GitHub secret and variable, and explicitly confirm Free-plan-only deployment.
+See [Cloudflare deployment](docs/CLOUDFLARE-DEPLOYMENT.md). The manual GitHub Actions deployment workflow is available for future redeployments after its repository secrets and variable are configured.
 
 ## AndroidHarness
 
