@@ -1,34 +1,32 @@
 # AndroidHarness connection
 
-The Worker exposes an OpenAI-compatible API.
+CyberGuard is deployed at the following Cloudflare Workers endpoint.
 
 ## Connection values
 
-After deployment, set AndroidHarness to:
-
-- Base URL: `https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/v1`
+- Base URL: `https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1`
 - Model ID: `androidharness-cyber-ai`
-- API key: the value configured as the Worker secret `ANDROIDHARNESS_API_KEY`
+- API key: use the generated `ANDROIDHARNESS_API_KEY` provided separately in the setup conversation.
 - Chat completions path, if the client asks for it: `/chat/completions`
 
-Some AndroidHarness versions ask for the full endpoint instead of a base URL. In that case use:
+If AndroidHarness asks for the full endpoint instead of a base URL, use:
 
-`https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/v1/chat/completions`
+`https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/chat/completions`
 
-Do not paste the API key into a public screenshot, repository, issue, or chat.
+Do not paste the API key into a public screenshot, repository, issue, or shared chat.
 
 ## Smoke tests
 
-Health check:
+Health check (no key required):
 
-`GET https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/health`
+`GET https://androidharness-cyber-ai.chiagozieb3.workers.dev/health`
 
 Model list (requires the AndroidHarness API key):
 
-`GET https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/v1/models`
+`GET https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/models`
 
 Chat completions (requires the key):
 
-`POST https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/v1/chat/completions`
+`POST https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/chat/completions`
 
-The chat endpoint forwards the stream from Cloudflare Workers AI. AndroidHarness streaming behavior still needs to be verified against the actual installed AndroidHarness build.
+The gateway forwards chat requests to Cloudflare Workers AI. Streaming behavior, actual model inference, and compatibility with the installed AndroidHarness 4.0 build still need to be tested from the device.
