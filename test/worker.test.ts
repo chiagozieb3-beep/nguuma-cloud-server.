@@ -153,7 +153,8 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
-    const events = parseSse(await response.text());
+    const responseText = await response.text();
+    const events = parseSse(responseText);
     const first = events[0] as {
       choices: Array<{ delta: { tool_calls: Array<{ index: number; id: string; function: { name: string; arguments: string } }> } }>;
     };
@@ -163,7 +164,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     });
     const final = events[1] as { choices: Array<{ finish_reason: string }> };
     expect(final.choices[0]?.finish_reason).toBe("tool_calls");
-    expect(await response.text()).not.toContain("upstream_empty_response");
+    expect(responseText).not.toContain("upstream_empty_response");
   });
 
   it("keeps non-streaming JSON compatibility for clients that explicitly request it", async () => {
