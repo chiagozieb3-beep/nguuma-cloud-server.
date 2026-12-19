@@ -77,6 +77,33 @@ function isAuthorized(request: Request, env: Env): boolean {
   return Boolean(match && constantTimeEqual(match[1], env.ANDROIDHARNESS_API_KEY));
 }
 
+function firstImageBase64(messages: unknown[]): string | undefined {
+  for (const message of messages) {
+    if (typeof message !== "object" || message === null || !("content" in message)) continue;
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (typeof part !== "object" || part === null || !("image_url" in part)) continue;
+      const imageUrl = (part as { image_url?: unknown }).image_url;
+      if (typeof imageUrl !== "object" || imageUrl === null || !("url" in imageUrl)) continue;
+      const url = (imageUrl as { url?: unknown }).url;
+      if (typeof url !== "string") continue;
+      const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=_-]+)$/i.exec(url);
+      if (match?.[1]) return match[1];
+    }
+  }
+  return undefined;
+}
+
+function safeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=_-]+/gi, "[image data omitted]")
+    .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]")
+    .replace(/(ANDROIDHARNESS_API_KEY|api[_ -]?key)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .slice(0, 400);
+}
+
 function withSystemPolicy(messages: unknown[]): unknown[] {
   const copy = [...messages];
   const systemIndex = copy.findIndex(
@@ -111,6 +138,10 @@ function modelList(): Response {
       created: 0,
       owned_by: "project",
       supported_parameters: ["tools", "reasoning"],
+      architecture: {
+        input_modalities: ["text", "image"],
+        output_modalities: ["text"],
+      },
     }],
   });
 }
@@ -278,6 +309,12 @@ export default {
     };
     delete upstreamPayload.max_completion_tokens;
 
+    // Cloudflare's Workers AI multimodal Messages input requires the first
+    // image as a top-level base64 field as well as the OpenAI image_url part.
+    // Preserve every original image_url part for the model's conversation.
+    const image = firstImageBase64(payload.messages);
+    if (image) upstreamPayload.image = image;
+
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
       if (wantsStream) {
@@ -297,8 +334,40 @@ export default {
         return json({ error: { message: "The AI model returned no user-visible text or tool calls", type: "upstream_empty_response" } }, 502);
       }
       return json(normalized);
-    } catch {
-      return json({ error: { message: "Workers AI request failed", type: "upstream_error" } }, 502);
+    } catch (error) {
+      const detail = safeErrorMessage(error);
+      const quotaExceeded = /4006|daily free allocation|account limited/i.test(detail);
+      const outOfCapacity = /3040|out of capacity|temporarily exceeded/i.test(detail);
+
+      if (quotaExceeded) {
+        return json({
+          error: {
+            message: "Workers AI's 10,000-neuron daily free allocation is exhausted. It resets at 00:00 UTC; no paid upgrade is required.",
+            type: "rate_limit_error",
+          },
+        }, 429);
+      }
+      if (outOfCapacity) {
+        return json({
+          error: { message: "Workers AI is temporarily out of capacity. Please retry later.", type: "capacity_error" },
+        }, 429);
+      }
+
+      // Keep diagnostic details useful without logging or returning prompts,
+      // image bytes, bearer credentials, or other secrets.
+      console.warn("cyberguard_upstream_error", JSON.stringify({
+        model,
+        streaming: wantsStream,
+        containsImage: Boolean(image),
+        error: detail,
+      }));
+      return json({
+        error: {
+          message: "Workers AI request failed",
+          type: "upstream_error",
+          detail,
+        },
+      }, 502);
     }
   },
 };
