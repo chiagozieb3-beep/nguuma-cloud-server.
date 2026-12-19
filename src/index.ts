@@ -188,6 +188,14 @@ export default {
       model,
       max_tokens: Math.max(1, Math.min(HARD_MAX_COMPLETION_TOKENS, parsedMaxTokens)),
       stream: false,
+      // Gemma 4 can spend the output budget on hidden reasoning before producing
+      // user-visible text. Disable thinking for reliable chat-client responses.
+      chat_template_kwargs: {
+        ...(typeof payload.chat_template_kwargs === "object" && payload.chat_template_kwargs !== null
+          ? payload.chat_template_kwargs as Record<string, unknown>
+          : {}),
+        enable_thinking: false,
+      },
       messages: withSystemPolicy(payload.messages),
     };
     delete upstreamPayload.max_completion_tokens;
