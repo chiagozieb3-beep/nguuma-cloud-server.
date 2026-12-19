@@ -60,7 +60,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const run = vi.fn().mockResolvedValue({
       id: "test-response",
       object: "chat.completion",
-      choices: [{ index: 0, message: { role: "assistant", content: "Safe test response" }, finish_reason: "stop" }],
+      choices: [{ index: 0, message: { role: "assistant", content: "Safe test response", reasoning: "private reasoning", reasoning_content: "private reasoning content" }, finish_reason: "stop" }],
     });
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
@@ -70,6 +70,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
           model: "client-alias",
           messages: [{ role: "user", content: "How do I secure an APK?" }],
           max_tokens: 9000,
+          stream: true,
         }),
       }),
       makeEnv(run),
@@ -80,10 +81,14 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(run.mock.calls[0]?.[0]).toBe("@cf/google/gemma-4-26b-a4b-it");
     const forwarded = run.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(forwarded.max_tokens).toBe(2048);
+    expect(forwarded.stream).toBe(false);
     const messages = forwarded.messages as Array<{ role: string; content: string }>;
     expect(messages[0]?.role).toBe("system");
     expect(messages[0]?.content).toContain("authorized to test");
-    expect(await response.json()).toMatchObject({ choices: [{ message: { content: "Safe test response" } }] });
+    const output = await response.json() as { choices: Array<{ message: Record<string, unknown> }> };
+    expect(output.choices[0]?.message.content).toBe("Safe test response");
+    expect(output.choices[0]?.message.reasoning).toBeUndefined();
+    expect(output.choices[0]?.message.reasoning_content).toBeUndefined();
   });
 
   it("returns a server error if the AI binding throws", async () => {
