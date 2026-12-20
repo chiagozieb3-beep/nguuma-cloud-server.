@@ -1,10 +1,13 @@
 export interface Env {
-  AI: Ai;
+  AI?: Ai;
   ANDROIDHARNESS_API_KEY: string;
   CF_MODEL?: string;
+  GROQ_API_KEY?: string;
+  GROQ_MODEL?: string;
 }
 
 const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b";
 const CLIENT_MODEL = "androidharness-cyber-ai";
 const MAX_BODY_BYTES = 1_000_000;
 const DEFAULT_MAX_COMPLETION_TOKENS = 4096;
@@ -261,6 +264,171 @@ function streamingResponse(result: unknown): Response | null {
   return new Response(result as ReadableStream<Uint8Array>, { status: 200, headers });
 }
 
+function groqFallbackPayload(
+  payload: Record<string, unknown>,
+  messages: unknown[],
+  maxOutputTokens: number,
+  model: string,
+): Record<string, unknown> {
+  const requestedEffort = payload.reasoning_effort;
+  const allowedEfforts = new Set(["none", "default", "low", "medium", "high"]);
+  const reasoningEffort =
+    typeof requestedEffort === "string" && allowedEfforts.has(requestedEffort)
+      ? requestedEffort
+      : "medium";
+  const upstream: Record<string, unknown> = {
+    ...payload,
+    model,
+    messages,
+    stream: payload.stream === true,
+    max_completion_tokens: maxOutputTokens,
+    reasoning_effort: reasoningEffort,
+    // Groq requires a non-raw format when tools or JSON mode are enabled.
+    // Parsed mode retains reasoning as a separate delta/message field.
+    reasoning_format: "parsed",
+  };
+  delete upstream.max_tokens;
+  delete upstream.chat_template_kwargs;
+  delete upstream.image;
+  return upstream;
+}
+
+async function groqFallbackResponse(
+  env: Env,
+  payload: Record<string, unknown>,
+  maxOutputTokens: number,
+  requestId: string,
+  telemetry: Record<string, unknown>,
+  reason: string,
+): Promise<Response> {
+  const model = env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
+  const wantsStream = payload.stream === true;
+  const upstreamPayload = groqFallbackPayload(
+    payload,
+    withSystemPolicy(payload.messages as unknown[]),
+    maxOutputTokens,
+    model,
+  );
+  const startedAt = Date.now();
+
+  console.warn("cyberguard_provider_failover", JSON.stringify({
+    ...telemetry,
+    from: "cloudflare_workers_ai",
+    to: "groq",
+    reason,
+    model,
+  }));
+
+  try {
+    const upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${env.GROQ_API_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(upstreamPayload),
+    });
+
+    console.info("cyberguard_fallback_result", JSON.stringify({
+      requestId,
+      provider: "groq",
+      model,
+      status: upstream.status,
+      durationMs: Date.now() - startedAt,
+    }));
+
+    if (!upstream.ok) {
+      const raw = await upstream.text();
+      let detail = `Groq returned HTTP ${upstream.status}`;
+      try {
+        const errorPayload = JSON.parse(raw) as { error?: { message?: unknown } };
+        if (typeof errorPayload.error?.message === "string") {
+          detail = safeErrorMessage(errorPayload.error.message);
+        }
+      } catch {
+        // Keep the safe HTTP status when the provider error is not JSON.
+      }
+      const status = upstream.status === 429 ? 429 : 502;
+      const headers: Record<string, string> = {
+        "x-cyberguard-request-id": requestId,
+        "x-cyberguard-provider": "groq",
+      };
+      const retryAfter = upstream.headers.get("retry-after");
+      if (retryAfter && /^\\d+$/.test(retryAfter)) headers["retry-after"] = retryAfter;
+      return withResponseHeaders(json({
+        error: {
+          message: "Cloudflare inference was unavailable and the Groq fallback could not complete the request.",
+          type: upstream.status === 429 ? "rate_limit_error" : "fallback_provider_error",
+          provider: "groq",
+          detail,
+        },
+      }, status), headers);
+    }
+
+    if (wantsStream) {
+      if (!upstream.body) {
+        return withResponseHeaders(json({
+          error: {
+            message: "Groq did not return a readable stream for a streaming request.",
+            type: "upstream_stream_error",
+            provider: "groq",
+          },
+        }, 502), {
+          "x-cyberguard-request-id": requestId,
+          "x-cyberguard-provider": "groq",
+        });
+      }
+      const headers = corsHeaders();
+      headers.set("content-type", "text/event-stream; charset=utf-8");
+      headers.set("cache-control", "no-cache, no-transform");
+      headers.set("x-accel-buffering", "no");
+      return withResponseHeaders(new Response(upstream.body, { status: 200, headers }), {
+        "x-cyberguard-request-id": requestId,
+        "x-cyberguard-provider": "groq",
+      });
+    }
+
+    const result: unknown = await upstream.json();
+    const normalized = normalizeCompletion(result);
+    if (!normalized) {
+      return withResponseHeaders(json({
+        error: {
+          message: "Groq returned no user-visible text or tool calls.",
+          type: "upstream_empty_response",
+          provider: "groq",
+        },
+      }, 502), {
+        "x-cyberguard-request-id": requestId,
+        "x-cyberguard-provider": "groq",
+      });
+    }
+    return withResponseHeaders(json(normalized), {
+      "x-cyberguard-request-id": requestId,
+      "x-cyberguard-provider": "groq",
+    });
+  } catch (error) {
+    const detail = safeErrorMessage(error);
+    console.warn("cyberguard_fallback_error", JSON.stringify({
+      requestId,
+      provider: "groq",
+      model,
+      durationMs: Date.now() - startedAt,
+      error: detail,
+    }));
+    return withResponseHeaders(json({
+      error: {
+        message: "Cloudflare inference was unavailable and the Groq fallback request failed.",
+        type: "fallback_provider_error",
+        provider: "groq",
+        detail,
+      },
+    }, 502), {
+      "x-cyberguard-request-id": requestId,
+      "x-cyberguard-provider": "groq",
+    });
+  }
+}
+
 function normalizeCompletion(result: unknown): Completion | null {
   if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
   const record = result as Record<string, unknown>;
@@ -343,6 +511,7 @@ export default {
         },
         safeguards: {
           automaticInferenceRetries: false,
+          automaticProviderFailover: Boolean(env.GROQ_API_KEY),
           promptHistoryTruncation: false,
           featureThrottling: false,
           modelChanged: false,
@@ -351,7 +520,15 @@ export default {
           toolCallingEnabled: true,
           maximumOutputTokens: HARD_MAX_COMPLETION_TOKENS,
         },
-        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates.",
+        fallback: {
+          provider: "Groq",
+          configured: Boolean(env.GROQ_API_KEY),
+          model: env.GROQ_MODEL || DEFAULT_GROQ_MODEL,
+          triggers: ["Cloudflare daily free allocation exhaustion", "Cloudflare temporary capacity failure"],
+          endpoint: "https://api.groq.com/openai/v1/chat/completions",
+        },
+        providerOrder: ["Cloudflare Workers AI", "Groq"],
+        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates. When configured, Groq is used only after a recognized Cloudflare quota or capacity failure; the primary provider is not retried.",
       });
     }
     if (url.pathname !== "/v1/chat/completions") {
@@ -389,10 +566,6 @@ export default {
     if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
       return json({ error: { message: "A non-empty messages array is required", type: "invalid_request_error" } }, 400);
     }
-    if (!env.AI || typeof env.AI.run !== "function") {
-      return json({ error: { message: "Workers AI binding is not configured", type: "server_error" } }, 503);
-    }
-
     const requestId = crypto.randomUUID();
     const requestStartedAt = Date.now();
     const model = env.CF_MODEL || DEFAULT_MODEL;
@@ -430,6 +603,15 @@ export default {
     // image bytes, tool arguments, authorization headers or secrets.
     console.info("cyberguard_inference_request", JSON.stringify(telemetry));
 
+    if (!env.AI || typeof env.AI.run !== "function") {
+      if (env.GROQ_API_KEY) {
+        return groqFallbackResponse(env, payload, upstreamPayload.max_tokens as number, requestId, telemetry, "cloudflare_binding_unavailable");
+      }
+      return withResponseHeaders(json({
+        error: { message: "Workers AI binding is not configured", type: "server_error" },
+      }, 503), { "x-cyberguard-request-id": requestId });
+    }
+
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
       console.info("cyberguard_inference_result", JSON.stringify({
@@ -448,7 +630,10 @@ export default {
             },
           }, 502);
         }
-        return withResponseHeaders(streamed, { "x-cyberguard-request-id": requestId });
+        return withResponseHeaders(streamed, {
+          "x-cyberguard-request-id": requestId,
+          "x-cyberguard-provider": "cloudflare",
+        });
       }
       const normalized = normalizeCompletion(result);
       if (!normalized) {
@@ -457,11 +642,25 @@ export default {
           { "x-cyberguard-request-id": requestId },
         );
       }
-      return withResponseHeaders(json(normalized), { "x-cyberguard-request-id": requestId });
+      return withResponseHeaders(json(normalized), {
+        "x-cyberguard-request-id": requestId,
+        "x-cyberguard-provider": "cloudflare",
+      });
     } catch (error) {
       const detail = safeErrorMessage(error);
       const quotaExceeded = /4006|daily free allocation|account limited/i.test(detail);
       const outOfCapacity = /3040|out of capacity|temporarily exceeded/i.test(detail);
+
+      if ((quotaExceeded || outOfCapacity) && env.GROQ_API_KEY) {
+        return groqFallbackResponse(
+          env,
+          payload,
+          upstreamPayload.max_tokens as number,
+          requestId,
+          telemetry,
+          quotaExceeded ? "cloudflare_daily_quota_exhausted" : "cloudflare_temporary_capacity_failure",
+        );
+      }
 
       if (quotaExceeded) {
         const retryAfter = nextUtcResetRetryAfter();
