@@ -354,7 +354,7 @@ async function groqFallbackResponse(
         "x-cyberguard-provider": "groq",
       };
       const retryAfter = upstream.headers.get("retry-after");
-      if (retryAfter && /^\\d+$/.test(retryAfter)) headers["retry-after"] = retryAfter;
+      if (retryAfter && /^\d+$/.test(retryAfter)) headers["retry-after"] = retryAfter;
       return withResponseHeaders(json({
         error: {
           message: "Cloudflare inference was unavailable and the Groq fallback could not complete the request.",
