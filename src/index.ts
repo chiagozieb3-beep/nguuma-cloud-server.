@@ -104,6 +104,79 @@ function safeErrorMessage(error: unknown): string {
     .slice(0, 400);
 }
 
+function withResponseHeaders(response: Response, additions: Record<string, string>): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(additions)) headers.set(name, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function nextUtcResetRetryAfter(now = new Date()): number {
+  const nextReset = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0,
+  );
+  return Math.max(1, Math.ceil((nextReset - now.getTime()) / 1000));
+}
+
+function requestUsageMetadata(
+  payload: Record<string, unknown>,
+  requestBytes: number,
+  requestId: string,
+  maxOutputTokens: number,
+  streaming: boolean,
+): Record<string, unknown> {
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  let imageCount = 0;
+  let imageDataUrlChars = 0;
+
+  for (const message of messages) {
+    if (typeof message !== "object" || message === null || !("content" in message)) continue;
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (typeof part !== "object" || part === null || !("image_url" in part)) continue;
+      const imageUrl = (part as { image_url?: unknown }).image_url;
+      if (typeof imageUrl !== "object" || imageUrl === null || !("url" in imageUrl)) continue;
+      const imageUrlValue = (imageUrl as { url?: unknown }).url;
+      if (typeof imageUrlValue !== "string" || !imageUrlValue.startsWith("data:image/")) continue;
+      imageCount += 1;
+      imageDataUrlChars += imageUrlValue.length;
+    }
+  }
+
+  return {
+    requestId,
+    requestBytes,
+    messageCount: messages.length,
+    imageCount,
+    imageDataUrlChars,
+    toolCount: Array.isArray(payload.tools) ? payload.tools.length : 0,
+    maxOutputTokens,
+    streaming,
+    // Deliberately metadata only: no prompts, image bytes, tool arguments or credentials.
+  };
+}
+
+function tokenUsageMetadata(result: unknown): Record<string, number> | undefined {
+  if (typeof result !== "object" || result === null || !("usage" in result)) return undefined;
+  const usage = (result as { usage?: unknown }).usage;
+  if (typeof usage !== "object" || usage === null) return undefined;
+  const record = usage as Record<string, unknown>;
+  const summary: Record<string, number> = {};
+  for (const key of ["prompt_tokens", "completion_tokens", "total_tokens"]) {
+    if (typeof record[key] === "number" && Number.isFinite(record[key])) summary[key] = record[key];
+  }
+  return Object.keys(summary).length > 0 ? summary : undefined;
+}
+
 function withSystemPolicy(messages: unknown[]): unknown[] {
   const copy = [...messages];
   const systemIndex = copy.findIndex(
@@ -248,6 +321,39 @@ export default {
       }
       return modelList();
     }
+
+    if (url.pathname === "/v1/usage" && request.method === "GET") {
+      if (!isAuthorized(request, env)) {
+        return json({ error: { message: "Unauthorized", type: "authentication_error" } }, 401);
+      }
+      return json({
+        object: "cyberguard.usage",
+        provider: "Cloudflare Workers AI",
+        dailyFreeAllocationNeurons: 10000,
+        allocationScope: "shared across the Cloudflare account",
+        resetTimeUtc: "00:00",
+        exactNeuronUsageAvailableInWorker: false,
+        usageDashboard: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        requestTelemetry: {
+          enabled: true,
+          location: "Cloudflare Worker persistent logs",
+          events: ["cyberguard_inference_request", "cyberguard_inference_result", "cyberguard_upstream_error"],
+          loggedFields: ["requestId", "requestBytes", "messageCount", "imageCount", "imageDataUrlChars", "toolCount", "maxOutputTokens", "streaming", "durationMs", "status"],
+          contentLogging: false,
+        },
+        safeguards: {
+          automaticInferenceRetries: false,
+          promptHistoryTruncation: false,
+          featureThrottling: false,
+          modelChanged: false,
+          thinkingEnabled: true,
+          imageInputEnabled: true,
+          toolCallingEnabled: true,
+          maximumOutputTokens: HARD_MAX_COMPLETION_TOKENS,
+        },
+        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates.",
+      });
+    }
     if (url.pathname !== "/v1/chat/completions") {
       return json({ error: { message: "Not found", type: "invalid_request_error" } }, 404);
     }
@@ -264,9 +370,11 @@ export default {
     }
 
     let payload: Record<string, unknown>;
+    let requestBytes = 0;
     try {
       const raw = await request.text();
-      if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
+      requestBytes = new TextEncoder().encode(raw).byteLength;
+      if (requestBytes > MAX_BODY_BYTES) {
         return json({ error: { message: "Request body is too large", type: "invalid_request_error" } }, 413);
       }
       const parsed: unknown = JSON.parse(raw);
@@ -285,6 +393,8 @@ export default {
       return json({ error: { message: "Workers AI binding is not configured", type: "server_error" } }, 503);
     }
 
+    const requestId = crypto.randomUUID();
+    const requestStartedAt = Date.now();
     const model = env.CF_MODEL || DEFAULT_MODEL;
     const requestedMaxTokens = payload.max_tokens ?? payload.max_completion_tokens;
     const parsedMaxTokens =
@@ -315,8 +425,19 @@ export default {
     const image = firstImageBase64(payload.messages);
     if (image) upstreamPayload.image = image;
 
+    const telemetry = requestUsageMetadata(payload, requestBytes, requestId, upstreamPayload.max_tokens as number, wantsStream);
+    // Persistent logs record request shape and timing only. Never log prompts,
+    // image bytes, tool arguments, authorization headers or secrets.
+    console.info("cyberguard_inference_request", JSON.stringify(telemetry));
+
     try {
       const result = await env.AI.run(model, upstreamPayload as never);
+      console.info("cyberguard_inference_result", JSON.stringify({
+        requestId,
+        status: "upstream_accepted",
+        durationMs: Date.now() - requestStartedAt,
+        tokenUsage: tokenUsageMetadata(result),
+      }));
       if (wantsStream) {
         const streamed = streamingResponse(result);
         if (!streamed) {
@@ -327,47 +448,58 @@ export default {
             },
           }, 502);
         }
-        return streamed;
+        return withResponseHeaders(streamed, { "x-cyberguard-request-id": requestId });
       }
       const normalized = normalizeCompletion(result);
       if (!normalized) {
-        return json({ error: { message: "The AI model returned no user-visible text or tool calls", type: "upstream_empty_response" } }, 502);
+        return withResponseHeaders(
+          json({ error: { message: "The AI model returned no user-visible text or tool calls", type: "upstream_empty_response" } }, 502),
+          { "x-cyberguard-request-id": requestId },
+        );
       }
-      return json(normalized);
+      return withResponseHeaders(json(normalized), { "x-cyberguard-request-id": requestId });
     } catch (error) {
       const detail = safeErrorMessage(error);
       const quotaExceeded = /4006|daily free allocation|account limited/i.test(detail);
       const outOfCapacity = /3040|out of capacity|temporarily exceeded/i.test(detail);
 
       if (quotaExceeded) {
-        return json({
+        const retryAfter = nextUtcResetRetryAfter();
+        return withResponseHeaders(json({
           error: {
             message: "Workers AI's 10,000-neuron daily free allocation is exhausted. It resets at 00:00 UTC; no paid upgrade is required.",
             type: "rate_limit_error",
           },
-        }, 429);
+        }, 429), {
+          "retry-after": String(retryAfter),
+          "x-cyberguard-request-id": requestId,
+        });
       }
       if (outOfCapacity) {
-        return json({
+        return withResponseHeaders(json({
           error: { message: "Workers AI is temporarily out of capacity. Please retry later.", type: "capacity_error" },
-        }, 429);
+        }, 429), {
+          "retry-after": "30",
+          "x-cyberguard-request-id": requestId,
+        });
       }
 
       // Keep diagnostic details useful without logging or returning prompts,
       // image bytes, bearer credentials, or other secrets.
       console.warn("cyberguard_upstream_error", JSON.stringify({
+        ...telemetry,
         model,
-        streaming: wantsStream,
+        durationMs: Date.now() - requestStartedAt,
         containsImage: Boolean(image),
         error: detail,
       }));
-      return json({
+      return withResponseHeaders(json({
         error: {
           message: "Workers AI request failed",
           type: "upstream_error",
           detail,
         },
-      }, 502);
+      }, 502), { "x-cyberguard-request-id": requestId });
     }
   },
 };
