@@ -141,7 +141,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
       expect(run).toHaveBeenCalledOnce();
-      const entries = log.mock.calls.map((call) => String(call[1] ?? ""));
+      const entries = log.mock.calls.map((call) => [call[0], call[1]].map((value) => String(value ?? "")).join(" "));
       const allLogs = entries.join("\n");
       expect(allLogs).toContain("cyberguard_inference_request");
       expect(allLogs).toContain('"imageCount":1');
