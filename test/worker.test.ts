@@ -567,6 +567,116 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     }
   });
 
+  it("removes assistant reasoning_content from a 120-message Groq fallback payload without changing history or tools", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
+    const history: Array<Record<string, unknown>> = [];
+
+    for (let index = 0; index < 118; index += 1) {
+      const kind = index % 4;
+      if (kind === 0) {
+        history.push({ role: "user", content: `user message ${index}` });
+      } else if (kind === 1) {
+        history.push({
+          role: "assistant",
+          content: `assistant reply ${index}`,
+          reasoning_content: `provider-only reasoning summary ${index}`,
+          metadata: { turn: index },
+        });
+      } else if (kind === 2) {
+        history.push({
+          role: "tool",
+          tool_call_id: `call_${index}`,
+          name: "list_dir",
+          content: JSON.stringify({ entries: ["src", "test"] }),
+        });
+      } else {
+        history.push({ role: "assistant", content: `assistant reply ${index}` });
+      }
+    }
+
+    // With the gateway system policy prepended, this becomes messages[119]
+    // in the Groq request, matching the index in the production error.
+    history.push({
+      role: "assistant",
+      content: null,
+      reasoning_content: "provider-only reasoning at the failing history position",
+      tool_calls: [{
+        id: "call_final_history",
+        type: "function",
+        function: { name: "list_dir", arguments: JSON.stringify({ path: "." }) },
+      }],
+    });
+    expect(history).toHaveLength(119);
+
+    const tools = [{
+      type: "function",
+      function: {
+        name: "list_dir",
+        description: "List workspace files.",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+    }];
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        id: "groq-long-history",
+        object: "chat.completion",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "Fallback recovered." },
+          finish_reason: "stop",
+        }],
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            messages: history,
+            tools,
+            tool_choice: "auto",
+            stream: false,
+            max_tokens: 2048,
+          }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-cyberguard-provider")).toBe("groq");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      const sent = JSON.parse(init.body as string) as Record<string, unknown>;
+      const sentMessages = sent.messages as Array<Record<string, unknown>>;
+      expect(sentMessages).toHaveLength(120);
+      expect(sentMessages[0]?.role).toBe("system");
+      expect(sentMessages[0]?.content).toContain("You are CyberGuard");
+
+      const expectedHistory = history.map((message) => {
+        if (message.role !== "assistant" || !("reasoning_content" in message)) return message;
+        const copy = { ...message };
+        delete copy.reasoning_content;
+        return copy;
+      });
+      expect(sentMessages.slice(1)).toEqual(expectedHistory);
+      expect(sentMessages[119]?.tool_calls).toEqual(history[118]?.tool_calls);
+      expect(sent.tools).toEqual(tools);
+      expect(sent.tool_choice).toBe("auto");
+      expect(JSON.stringify(sentMessages)).not.toContain("reasoning_content");
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not call Groq for unrelated Cloudflare upstream errors", async () => {
     const run = vi.fn().mockRejectedValue(new Error("invalid model parameter"));
     const fetchMock = vi.fn();
