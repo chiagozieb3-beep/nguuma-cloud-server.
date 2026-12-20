@@ -264,6 +264,30 @@ function streamingResponse(result: unknown): Response | null {
   return new Response(result as ReadableStream<Uint8Array>, { status: 200, headers });
 }
 
+/**
+ * Provider-specific reasoning summaries returned by one provider are not part
+ * of the OpenAI-compatible request schema accepted by Groq. Remove only this
+ * field from assistant history messages in the Groq-bound copy; preserve
+ * message order, content, tool calls, tool results, images, and all other data.
+ */
+function sanitizeGroqMessages(messages: unknown[]): unknown[] {
+  return messages.map((message) => {
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("role" in message) ||
+      (message as { role?: unknown }).role !== "assistant" ||
+      !("reasoning_content" in message)
+    ) {
+      return message;
+    }
+
+    const compatibleMessage = { ...(message as Record<string, unknown>) };
+    delete compatibleMessage.reasoning_content;
+    return compatibleMessage;
+  });
+}
+
 function groqFallbackPayload(
   payload: Record<string, unknown>,
   messages: unknown[],
@@ -279,7 +303,7 @@ function groqFallbackPayload(
   const upstream: Record<string, unknown> = {
     ...payload,
     model,
-    messages,
+    messages: sanitizeGroqMessages(messages),
     stream: payload.stream === true,
     max_completion_tokens: maxOutputTokens,
     reasoning_effort: reasoningEffort,
