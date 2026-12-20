@@ -1,6 +1,12 @@
 name: Deploy AndroidHarness Cyber AI
 
 on:
+  # A deployment can be triggered from this feature branch only by a commit
+  # carrying the explicit [deploy-cyberguard] marker. The deployment job
+  # repeats tests and typechecking before publishing.
+  push:
+    branches:
+      - feature/build-a-secure-androidharness-compatible-cybersecurity
   workflow_dispatch:
     inputs:
       confirm_free_tier:
@@ -14,13 +20,15 @@ permissions:
 
 jobs:
   deploy:
-    if: ${{ inputs.confirm_free_tier == true }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.confirm_free_tier == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[deploy-cyberguard]')) }}
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: b91605fb2fe296c4e91e9a30010a343f
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
