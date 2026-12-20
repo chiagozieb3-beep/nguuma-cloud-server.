@@ -1,6 +1,6 @@
 # AndroidHarness 4.1 connection
 
-CyberGuard is deployed at:
+CyberGuard's primary provider is Cloudflare Workers AI. A separate Groq provider is used only when Cloudflare returns its daily-quota-exhausted or temporary-capacity error, and only after the Groq API key has been configured.\n\nCyberGuard is deployed at:
 
 `https://androidharness-cyber-ai.chiagozieb3.workers.dev`
 
@@ -19,7 +19,7 @@ Use the base URL above, not the full chat-completions URL. AndroidHarness append
 
 Never paste the API key into a public screenshot, repository, issue, or shared chat. Do not copy Kilo's keyless authentication setting to this custom provider.
 
-## Request and response compatibility
+## Enable the free fallback (optional)\n\n1. Create a GroqCloud account only if you meet Groq's current minimum age requirement (18+).\n2. Stay on Groq's Free tier. Do not select the paid Developer tier and do not add a payment method. Groq's documented payment-method requirement applies to upgrading to Developer.\n3. Create an API key in the Groq console. Do not send the key in chat or add it to GitHub.\n4. In Cloudflare Dashboard, open Workers & Pages → `androidharness-cyber-ai` → Settings → Variables and Secrets → Add secret. Set the name to `GROQ_API_KEY` and paste the key directly into the Cloudflare secret field.\n5. Save the secret. The next deployment of the updated gateway code will detect it automatically.\n\nThe default fallback model is `qwen/qwen3.8-27b`; `GROQ_MODEL` is optional. The provider is OpenAI-compatible at `https://api.groq.com/openai/v1/chat/completions`. The model supports text + images, reasoning, JSON mode and tools, and has a published 131,072-token context window. The current free-plan table lists 10 requests/minute, 100 requests/day, 8,000 tokens/minute and 200,000 tokens/day. Exact limits are account-scoped and can change. The model is marked Preview. A large full-history prompt may exceed the free-tier per-minute cap; CyberGuard does not truncate the history to force it through.\n\n## Request and response compatibility
 
 AndroidHarness sends an OpenAI Chat Completions request containing messages, available tool schemas, `tool_choice` (normally `auto`), and `stream: true`.
 
@@ -42,7 +42,7 @@ AndroidHarness remains responsible for checking tool permissions, executing tool
 
 CyberGuard keeps the existing model, native thinking mode, image input, tool calling, conversation history, streaming behavior, and 8,192-token output ceiling. It does not silently shorten prompts, remove images, reduce reasoning, throttle valid requests, or automatically retry inference.
 
-Cloudflare's Workers AI free allocation is 10,000 neurons per day, shared across the Cloudflare account and reset at 00:00 UTC. Exact neuron usage is account-level and is not derivable from prompt/completion token counts. View the authoritative total in the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai).
+Cloudflare's Workers AI free allocation is 10,000 neurons per day, shared across the Cloudflare account and reset at 00:00 UTC. When configured, Groq is attempted once only after Cloudflare reports daily-allocation exhaustion or temporary capacity failure; ordinary invalid requests are not sent to the fallback. Exact neuron usage is account-level and is not derivable from prompt/completion token counts. View the authoritative total in the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai).
 
 For programmatic policy information, use the authenticated endpoint:
 
@@ -57,7 +57,7 @@ Persistent Worker logs now record request metadata under:
 
 The logs include request ID, request size, message/image/tool counts, requested output-token ceiling, streaming flag, elapsed time, and safe token-usage fields when supplied by the provider. They never contain prompts, image bytes, tool arguments, bearer keys, or secrets. The `x-cyberguard-request-id` response header links a device-side failure to its log entry.
 
-On daily quota exhaustion, CyberGuard returns HTTP 429 with a `Retry-After` value pointing to the next 00:00 UTC reset. It does not call the model again automatically. Temporary capacity errors use a short retry hint. These controls prevent wasteful retries without limiting valid feature use.
+On daily quota exhaustion, CyberGuard tries the separately configured Groq fallback once. It never retries the same Cloudflare inference call. If Groq also rejects the request, its rate-limit or upstream error is returned. Temporary Cloudflare capacity errors also trigger one fallback attempt. These controls prevent wasteful retries without limiting valid feature use.
 
 ## Safe smoke tests
 
@@ -85,5 +85,5 @@ Shizuku access does not override AndroidHarness's workspace file-access policy. 
 - If the model answers in prose instead of calling a tool, verify that the request actually includes the tool schema and uses `tool_choice: "auto"`.
 - If a tool is called but not executed, inspect AndroidHarness permission prompts and tool-dispatch results; a system prompt cannot grant tool permissions.
 - If an image request fails, inspect the returned upstream diagnostic. The Worker maps Cloudflare's daily-allocation error to HTTP 429 rather than disguising it as a generic 502. Workers AI Free includes 10,000 neurons per day and resets at 00:00 UTC; the gateway does not upgrade billing or retry with paid usage.
-- If Cloudflare returns HTTP 429 for daily allocation exhaustion, wait until the next UTC reset and retry; do not enable paid billing just to test vision.
+- If Cloudflare returns HTTP 429 for daily allocation exhaustion and Groq has not been configured, wait until the next UTC reset. If Groq is configured but its own free limits are reached, wait for its quota window or use the primary when Cloudflare is available. Do not enable paid billing to test vision.
 - If a future deployment is made from GitHub, run tests and typecheck first. Never deploy a stale branch version over the live Worker.
