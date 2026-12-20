@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 
-function makeEnv(run = vi.fn()) {
+function makeEnv(run = vi.fn(), additional: Partial<Env> = {}) {
   return {
     AI: { run },
     ANDROIDHARNESS_API_KEY: "test-client-key",
+    ...additional,
   } as unknown as Env;
 }
 
@@ -417,4 +418,174 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(response.status).toBe(502);
     expect((await response.json() as { error: { type: string } }).error.type).toBe("upstream_stream_error");
   });
+  it("fails over to Groq only after Cloudflare quota exhaustion and preserves image, reasoning, tools, and SSE", async () => {
+    const run = vi.fn().mockRejectedValue(
+      new Error("AiError: you have used up your daily free allocation of 10,000 neurons. (4006)"),
+    );
+    const imageUrl = "data:image/png;base64,aGVsbG8=";
+    const toolArgs = JSON.stringify({ path: "." });
+    const sse = [
+      event({
+        id: "groq-stream",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { reasoning: "Checking the supplied workspace context." }, finish_reason: null }],
+      }),
+      event({
+        id: "groq-stream",
+        object: "chat.completion.chunk",
+        choices: [{
+          index: 0,
+          delta: {
+            tool_calls: [{
+              index: 0,
+              id: "call_groq_123",
+              type: "function",
+              function: { name: "list_dir", arguments: toolArgs },
+            }],
+          },
+          finish_reason: null,
+        }],
+      }),
+      event({
+        id: "groq-stream",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      }),
+      "data: [DONE]\\n\\n",
+    ];
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(makeSse(sse), { status: 200, headers: { "content-type": "text/event-stream" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            messages: [{
+              role: "user",
+              content: [
+                { type: "text", text: "Inspect this screenshot and list the workspace." },
+                { type: "image_url", image_url: { url: imageUrl } },
+              ],
+            }],
+            tools: [{
+              type: "function",
+              function: {
+                name: "list_dir",
+                description: "List workspace files.",
+                parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+              },
+            }],
+            tool_choice: "auto",
+            stream: true,
+            max_tokens: 1024,
+          }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-cyberguard-provider")).toBe("groq");
+      expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
+      expect(await response.text()).toBe(sse.join(""));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect((init.headers as Record<string, string>).authorization).toBe("Bearer test-groq-key");
+      const sent = JSON.parse(init.body as string) as Record<string, unknown>;
+      expect(sent.model).toBe("qwen/qwen3.8-27b");
+      expect(sent.stream).toBe(true);
+      expect(sent.max_completion_tokens).toBe(1024);
+      expect(sent.reasoning_effort).toBe("medium");
+      expect(sent.reasoning_format).toBe("parsed");
+      expect(sent.tool_choice).toBe("auto");
+      expect(sent.tools).toBeDefined();
+      expect(sent.max_tokens).toBeUndefined();
+      expect(sent.chat_template_kwargs).toBeUndefined();
+      expect(sent.image).toBeUndefined();
+
+      const sentMessages = sent.messages as Array<{ role: string; content: unknown }>;
+      expect(sentMessages[0]?.role).toBe("system");
+      expect(sentMessages[0]?.content).toContain("You are CyberGuard");
+      const userContent = sentMessages[1]?.content as Array<{ type: string; image_url?: { url: string } }>;
+      expect(userContent[1]?.type).toBe("image_url");
+      expect(userContent[1]?.image_url?.url).toBe(imageUrl);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("normalizes Groq non-streaming tool-call responses after Cloudflare quota exhaustion", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
+    const groqJson = {
+      id: "groq-json",
+      object: "chat.completion",
+      model: "qwen/qwen3.8-27b",
+      choices: [{
+        index: 0,
+        message: {
+          role: "assistant",
+          content: null,
+          reasoning: "I should inspect the workspace.",
+          tool_calls: [{
+            id: "call_json_1",
+            type: "function",
+            function: { name: "list_dir", arguments: JSON.stringify({ path: "." }) },
+          }],
+        },
+        finish_reason: "tool_calls",
+      }],
+      usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(groqJson), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ messages: [{ role: "user", content: "List the workspace." }], stream: false }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-cyberguard-provider")).toBe("groq");
+      const payload = await response.json() as {
+        choices: Array<{ message: { tool_calls: Array<{ function: { name: string } }> } }>;
+      };
+      expect(payload.choices[0]?.message.tool_calls[0]?.function.name).toBe("list_dir");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not call Groq for unrelated Cloudflare upstream errors", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("invalid model parameter"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ messages: [{ role: "user", content: "hello" }], stream: true }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+      expect(response.status).toBe(502);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
 });
