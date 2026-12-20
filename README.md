@@ -26,7 +26,7 @@ CyberGuard preserves its full configured capabilities: Gemma 4 native thinking, 
 
 The authenticated `GET /v1/usage` endpoint explains the allocation and monitoring setup. Persistent Worker logs record request metadata (request size, message/image/tool counts, output-token ceiling, streaming, timing, and request ID) without recording prompts, image bytes, tool arguments, or secrets. The `x-cyberguard-request-id` response header correlates AndroidHarness errors with those logs.
 
-Exact neuron usage is an account-wide Cloudflare metric. Use the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai); do not infer neurons from token counts. The gateway never retries the primary inference call. When the Cloudflare free allocation is exhausted, it uses the separately configured Groq fallback once; if Groq is unavailable or its free limits are also reached, it returns the provider error rather than truncating the prompt or silently disabling a feature.
+Exact neuron usage is an account-wide Cloudflare metric. Use the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai); do not infer neurons from token counts. The gateway never retries the primary inference call. When the Cloudflare free allocation is exhausted, it uses the separately configured Groq fallback once; if Groq is unavailable or its free limits are also reached, it returns the provider error rather than truncating the prompt or silently disabling a feature. On failover, the full submitted request—including conversation history, images and tool schemas—is sent to Groq over HTTPS and processed under Groq's own privacy terms. Do not send credentials or other secrets in prompts.
 
 ## Free-plan constraints
 
