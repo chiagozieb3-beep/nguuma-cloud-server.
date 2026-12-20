@@ -66,6 +66,94 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(payload.data[0]?.architecture?.input_modalities).toContain("text");
   });
 
+  it("exposes accurate usage-monitoring guidance without changing model capabilities", async () => {
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/usage", {
+        headers: { authorization: "Bearer test-client-key" },
+      }),
+      makeEnv(),
+    );
+    const payload = await response.json() as {
+      dailyFreeAllocationNeurons: number;
+      exactNeuronUsageAvailableInWorker: boolean;
+      safeguards: {
+        automaticInferenceRetries: boolean;
+        promptHistoryTruncation: boolean;
+        featureThrottling: boolean;
+        thinkingEnabled: boolean;
+        imageInputEnabled: boolean;
+        toolCallingEnabled: boolean;
+        maximumOutputTokens: number;
+      };
+    };
+
+    expect(response.status).toBe(200);
+    expect(payload.dailyFreeAllocationNeurons).toBe(10000);
+    expect(payload.exactNeuronUsageAvailableInWorker).toBe(false);
+    expect(payload.safeguards.automaticInferenceRetries).toBe(false);
+    expect(payload.safeguards.promptHistoryTruncation).toBe(false);
+    expect(payload.safeguards.featureThrottling).toBe(false);
+    expect(payload.safeguards.thinkingEnabled).toBe(true);
+    expect(payload.safeguards.imageInputEnabled).toBe(true);
+    expect(payload.safeguards.toolCallingEnabled).toBe(true);
+    expect(payload.safeguards.maximumOutputTokens).toBe(8192);
+  });
+
+  it("requires authentication for usage-monitoring information", async () => {
+    const response = await worker.fetch(
+      new Request("https://example.test/v1/usage"),
+      makeEnv(),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("logs request-shape telemetry without logging prompts or image bytes", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const base64 = "SECRET_IMAGE_BYTES_123";
+    const prompt = "PRIVATE_SCREENSHOT_PROMPT_456";
+    const sse = [
+      event({ id: "usage-stream", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] }),
+      event({ id: "usage-stream", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      "data: [DONE]\n\n",
+    ];
+    const run = vi.fn().mockResolvedValue(makeSse(sse));
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            messages: [{
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                { type: "image_url", image_url: { url: `data:image/png;base64,${base64}` } },
+              ],
+            }],
+            tools: [{ type: "function", function: { name: "list_dir", parameters: { type: "object" } } }],
+            stream: true,
+            max_tokens: 8192,
+          }),
+        }),
+        makeEnv(run),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
+      expect(run).toHaveBeenCalledOnce();
+      const entries = log.mock.calls.map((call) => String(call[1] ?? ""));
+      const allLogs = entries.join("\n");
+      expect(allLogs).toContain("cyberguard_inference_request");
+      expect(allLogs).toContain('"imageCount":1');
+      expect(allLogs).toContain('"toolCount":1');
+      expect(allLogs).not.toContain(prompt);
+      expect(allLogs).not.toContain(base64);
+      expect(allLogs).not.toContain("Bearer test-client-key");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("rejects an empty messages array", async () => {
     const response = await worker.fetch(
       new Request("https://example.test/v1/chat/completions", {
@@ -296,6 +384,8 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const payload = await response.json() as { error: { type: string; message: string } };
     expect(payload.error.type).toBe("rate_limit_error");
     expect(payload.error.message).toContain("resets at 00:00 UTC");
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
   });
 
   it("redacts image bytes from upstream diagnostic details", async () => {
