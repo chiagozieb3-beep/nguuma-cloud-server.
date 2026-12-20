@@ -528,7 +528,7 @@ export default {
           endpoint: "https://api.groq.com/openai/v1/chat/completions",
         },
         providerOrder: ["Cloudflare Workers AI", "Groq"],
-        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates. When configured, Groq is used only after a recognized Cloudflare quota or capacity failure; the primary provider is not retried.",
+        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates. When configured, Groq is used only after a recognized Cloudflare quota or capacity failure; the primary provider is not retried. On failover, the submitted conversation history, prompt, attached images and tool schemas are sent to Groq over HTTPS and are then subject to Groq's own privacy terms. Do not include passwords, API keys, tokens or other secrets in prompts.",
       });
     }
     if (url.pathname !== "/v1/chat/completions") {
