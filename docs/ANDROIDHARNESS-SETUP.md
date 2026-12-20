@@ -38,6 +38,27 @@ For image messages, AndroidHarness serializes screenshots as OpenAI `image_url` 
 
 AndroidHarness remains responsible for checking tool permissions, executing tools, and returning tool results to the model. The gateway does not execute AndroidHarness tools itself.
 
+## Usage monitoring without capability reductions
+
+CyberGuard keeps the existing model, native thinking mode, image input, tool calling, conversation history, streaming behavior, and 8,192-token output ceiling. It does not silently shorten prompts, remove images, reduce reasoning, throttle valid requests, or automatically retry inference.
+
+Cloudflare's Workers AI free allocation is 10,000 neurons per day, shared across the Cloudflare account and reset at 00:00 UTC. Exact neuron usage is account-level and is not derivable from prompt/completion token counts. View the authoritative total in the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai).
+
+For programmatic policy information, use the authenticated endpoint:
+
+`GET https://androidharness-cyber-ai.chiagozieb3.workers.dev/v1/usage`
+
+It reports the allocation, dashboard location, active safeguards, and telemetry fields. It intentionally does not invent a live neuron balance.
+
+Persistent Worker logs now record request metadata under:
+- `cyberguard_inference_request`
+- `cyberguard_inference_result`
+- `cyberguard_upstream_error`
+
+The logs include request ID, request size, message/image/tool counts, requested output-token ceiling, streaming flag, elapsed time, and safe token-usage fields when supplied by the provider. They never contain prompts, image bytes, tool arguments, bearer keys, or secrets. The `x-cyberguard-request-id` response header links a device-side failure to its log entry.
+
+On daily quota exhaustion, CyberGuard returns HTTP 429 with a `Retry-After` value pointing to the next 00:00 UTC reset. It does not call the model again automatically. Temporary capacity errors use a short retry hint. These controls prevent wasteful retries without limiting valid feature use.
+
 ## Safe smoke tests
 
 Health check (no key required):
