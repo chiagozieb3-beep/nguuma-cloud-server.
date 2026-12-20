@@ -19,6 +19,14 @@ A stateless, OpenAI-compatible gateway connecting AndroidHarness 4.1 to Cloudfla
 
 The gateway passes through native Workers AI SSE streams when AndroidHarness 4.1 sends `stream: true`, enabling Gemma 4's native thinking mode and preserving provider reasoning summaries, incremental answer text, and structured tool-call deltas. The catalogue advertises `tools` and `reasoning`, and declares `architecture.input_modalities: ["text", "image"]` for AndroidHarness vision discovery. The Worker preserves OpenAI image URL data parts and maps the first base64 image into the top-level `image` input expected by Workers AI's multimodal Messages schema. AndroidHarness itself remains responsible for tool permissions, tool execution, and its Code-mode task list (`todo_write`).
 
+## Usage visibility and safety controls
+
+CyberGuard preserves its full configured capabilities: Gemma 4 native thinking, image input, tool calling, native SSE streaming, full conversation history, and the existing 8,192-token output ceiling. Usage safeguards do not truncate prompts, lower the output ceiling, disable features, or rate-limit valid work.
+
+The authenticated `GET /v1/usage` endpoint explains the allocation and monitoring setup. Persistent Worker logs record request metadata (request size, message/image/tool counts, output-token ceiling, streaming, timing, and request ID) without recording prompts, image bytes, tool arguments, or secrets. The `x-cyberguard-request-id` response header correlates AndroidHarness errors with those logs.
+
+Exact neuron usage is an account-wide Cloudflare metric. Use the [Workers AI usage dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai); do not infer neurons from token counts. The gateway never retries inference automatically. When the free daily allocation is exhausted, it returns HTTP 429 with a `Retry-After` value for the next UTC reset.
+
 ## Free-plan constraint
 
 The Cloudflare account owner confirmed the account remains on the Free plan. No paid-plan upgrade was made. Workers AI free usage is finite; the service is not unlimited. If free usage is exhausted, stop and wait for reset rather than enabling paid billing.
