@@ -557,8 +557,9 @@ function groqFallbackPayload(
   delete upstream.chat_template_kwargs;
   delete upstream.image;
   if (Array.isArray(upstream.tools)) {
-    upstream.tools = selectFallbackTools(upstream.tools, messages);
-    if (upstream.tools.length === 0) {
+    const selectedTools = selectFallbackTools(upstream.tools, messages);
+    upstream.tools = selectedTools;
+    if (selectedTools.length === 0) {
       delete upstream.tools;
       delete upstream.tool_choice;
     }
