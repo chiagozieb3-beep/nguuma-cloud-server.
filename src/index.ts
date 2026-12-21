@@ -317,6 +317,53 @@ function groqFallbackPayload(
   return upstream;
 }
 
+/**
+ * Keep Groq fallback requests inside the free/on-demand input-token budget.
+ * Preserve the newest conversation/tool messages in order and never alter the
+ * primary Workers AI request. A character budget is deliberately conservative
+ * because tokenization varies by language, code, and tool output.
+ */
+function compactFallbackMessages(messages: unknown[], maxChars = 10_000): unknown[] {
+  if (messages.length === 0) return messages;
+  const selected: unknown[] = [];
+  let used = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    let size: number;
+    try {
+      size = JSON.stringify(message).length;
+    } catch {
+      continue;
+    }
+    if (used + size > maxChars) {
+      // Do not split tool calls/results or partially corrupt a message.
+      continue;
+    }
+    selected.push(message);
+    used += size;
+  }
+  selected.reverse();
+  // Ensure at least the latest user message survives, even if it alone is large.
+  if (!selected.some((item) =>
+    typeof item === "object" && item !== null &&
+    "role" in item && (item as { role?: unknown }).role === "user"
+  )) {
+    const latestUser = [...messages].reverse().find((item) =>
+      typeof item === "object" && item !== null &&
+      "role" in item && (item as { role?: unknown }).role === "user"
+    );
+    if (latestUser !== undefined) {
+      const userSize = JSON.stringify(latestUser).length;
+      while (selected.length && used + userSize > maxChars) {
+        const removed = selected.shift();
+        used -= JSON.stringify(removed).length;
+      }
+      selected.push(latestUser);
+    }
+  }
+  return selected;
+}
+
 async function groqFallbackResponse(
   env: Env,
   payload: Record<string, unknown>,
@@ -329,7 +376,7 @@ async function groqFallbackResponse(
   const wantsStream = payload.stream === true;
   const upstreamPayload = groqFallbackPayload(
     payload,
-    withSystemPolicy(payload.messages as unknown[]),
+    compactFallbackMessages(withSystemPolicy(payload.messages as unknown[])),
     maxOutputTokens,
     model,
   );
