@@ -335,10 +335,6 @@ function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
             : ""
         ).join(" ")
       : "").toLowerCase();
-  const wantsTools = requestedToolNames.size > 0 || /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|list|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|workspace|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
-  if (!wantsTools) return [];
-
-  const words = new Set(prompt.match(/[a-z0-9_]{3,}/g) ?? []);
   const requestedToolNames = new Set<string>();
   for (const message of messages) {
     if (typeof message !== "object" || message === null ||
@@ -355,6 +351,10 @@ function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
       }
     }
   }
+  const wantsTools = requestedToolNames.size > 0 || /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|list|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|workspace|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
+  if (!wantsTools) return [];
+
+  const words = new Set(prompt.match(/[a-z0-9_]{3,}/g) ?? []);
   const ranked = tools.map((tool, index) => {
     const compacted = compactSchemaDescriptions(tool, 80) as Record<string, unknown>;
     const fn = compacted.function;
