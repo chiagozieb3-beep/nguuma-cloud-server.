@@ -32,3 +32,11 @@ Cloudflare Workers AI request, model configuration, API-key bindings, streaming
 path, and advertised text/image/tool/reasoning capabilities are unchanged.
 No credentials, prompts, image bytes, or tool arguments are written to
 compaction telemetry; only request size and counts are logged.
+
+## Shared per-minute quota behaviour
+
+The 9,000-character request cap reduces the input size of each fallback call,
+but it cannot reserve the organisation's shared Groq quota. Another request or
+earlier call in the same minute can still consume part of the 7,000-token limit.
+A resulting provider HTTP 429 is returned to AndroidHarness; the Worker does
+not loop or automatically retry and thereby increase quota pressure.
