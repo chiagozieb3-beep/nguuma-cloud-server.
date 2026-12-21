@@ -277,35 +277,6 @@ function sanitizeGroqMessages(messages: unknown[]): unknown[] {
   });
 }
 
-function groqFallbackPayload(
-  payload: Record<string, unknown>,
-  messages: unknown[],
-  maxOutputTokens: number,
-  model: string,
-): Record<string, unknown> {
-  const requestedEffort = payload.reasoning_effort;
-  const allowedEfforts = new Set(["none", "default", "low", "medium", "high"]);
-  const reasoningEffort =
-    typeof requestedEffort === "string" && allowedEfforts.has(requestedEffort)
-      ? requestedEffort
-      : "medium";
-  const upstream: Record<string, unknown> = {
-    ...payload,
-    model,
-    messages: sanitizeGroqMessages(messages),
-    stream: payload.stream === true,
-    max_completion_tokens: maxOutputTokens,
-    reasoning_effort: reasoningEffort,
-    // Groq requires a non-raw format when tools or JSON mode are enabled.
-    // Parsed mode retains reasoning as a separate delta/message field.
-    reasoning_format: "parsed",
-  };
-  delete upstream.max_tokens;
-  delete upstream.chat_template_kwargs;
-  delete upstream.image;
-  return upstream;
-}
-
 /**
  * Bound the complete Groq request, not just conversation messages. The
  * fallback organization's 7k input-tokens/minute allowance is shared, so we
