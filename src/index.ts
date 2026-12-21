@@ -325,25 +325,34 @@ function groqFallbackPayload(
  */
 function compactFallbackMessages(messages: unknown[], maxChars = 10_000): unknown[] {
   if (messages.length === 0) return messages;
+
+  // The gateway policy is essential and must never be dropped by compaction.
+  const systemMessage = messages.find((message) =>
+    typeof message === "object" && message !== null &&
+    "role" in message && (message as { role?: unknown }).role === "system"
+  );
+  const systemSize = systemMessage === undefined ? 0 : JSON.stringify(systemMessage).length;
   const selected: unknown[] = [];
-  let used = 0;
+  let used = systemSize;
+
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (message === systemMessage) continue;
     let size: number;
     try {
       size = JSON.stringify(message).length;
     } catch {
       continue;
     }
-    if (used + size > maxChars) {
-      // Do not split tool calls/results or partially corrupt a message.
-      continue;
-    }
+    if (used + size > maxChars) continue;
     selected.push(message);
     used += size;
   }
+
   selected.reverse();
-  // Ensure at least the latest user message survives, even if it alone is large.
+  if (systemMessage !== undefined) selected.unshift(systemMessage);
+
+  // Always retain the newest user request, even if it alone exceeds the budget.
   if (!selected.some((item) =>
     typeof item === "object" && item !== null &&
     "role" in item && (item as { role?: unknown }).role === "user"
@@ -353,11 +362,6 @@ function compactFallbackMessages(messages: unknown[], maxChars = 10_000): unknow
       "role" in item && (item as { role?: unknown }).role === "user"
     );
     if (latestUser !== undefined) {
-      const userSize = JSON.stringify(latestUser).length;
-      while (selected.length && used + userSize > maxChars) {
-        const removed = selected.shift();
-        used -= JSON.stringify(removed).length;
-      }
       selected.push(latestUser);
     }
   }
