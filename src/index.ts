@@ -448,10 +448,10 @@ function compactFallbackMessages(
   if (systemIndex >= 0) coreIndices.add(systemIndex);
   coreIndices.add(latestIndex);
 
-  const sizeOf = (indices: number[], replacement?: { index: number; value: unknown }): number => {
+  const sizeOf = (indices: number[], replacements: Map<number, unknown> = new Map()): number => {
     const orderedIndices = [...indices].sort((a, b) => a - b);
     const selected = orderedIndices.map((index) =>
-      replacement && replacement.index === index ? replacement.value : messages[index]
+      replacements.has(index) ? replacements.get(index) : messages[index]
     );
     return JSON.stringify({ ...fixedPayload, messages: selected }).length;
   };
@@ -466,7 +466,7 @@ function compactFallbackMessages(
     const baseline = JSON.stringify({ ...fixedPayload, messages: [...systemOnly, emptyLatest] }).length;
     const contentBudget = Math.max(0, maxChars - baseline - 48);
     latestMessage = compactLatestFallbackUserMessage(latestMessage, contentBudget);
-    coreSize = sizeOf(coreIndicesOrdered, { index: latestIndex, value: latestMessage });
+
   }
 
   const chosen = new Map<number, unknown>();
@@ -478,7 +478,7 @@ function compactFallbackMessages(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (chosen.has(index)) continue;
     const candidateIndices = [...chosen.keys(), index].sort((a, b) => a - b);
-    if (sizeOf(candidateIndices) <= maxChars) chosen.set(index, messages[index]);
+    if (sizeOf(candidateIndices, chosen) <= maxChars) chosen.set(index, messages[index]);
   }
 
   return [...chosen.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
@@ -784,7 +784,7 @@ export default {
           fallbackHistoryCompaction: true,
           fallbackWholeRequestMaxChars: GROQ_FALLBACK_MAX_REQUEST_CHARS,
           fallbackEstimatedCharsPerInputToken: GROQ_FALLBACK_ESTIMATED_CHARS_PER_TOKEN,
-          fallbackToolDefinitionsPreserved: true,
+          fallbackToolSchemaStructurePreserved: true,
           primaryProviderHistoryUnchanged: true,
           featureThrottling: false,
           modelChanged: false,
