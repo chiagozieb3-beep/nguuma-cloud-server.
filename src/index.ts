@@ -357,7 +357,8 @@ function compactLatestFallbackUserMessage(message: unknown, contentBudget: numbe
 
   const compactText = (value: string, budget: number): string => {
     if (value.length <= budget) return value;
-    if (budget <= notice.length + 16) return value.slice(-Math.max(0, budget));
+    if (budget <= 0) return "";
+    if (budget <= notice.length + 16) return value.slice(-budget);
     const available = budget - notice.length - 2;
     const head = Math.ceil(available * 0.4);
     const tail = Math.max(0, available - head);
