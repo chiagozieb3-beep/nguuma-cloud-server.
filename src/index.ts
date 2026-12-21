@@ -577,6 +577,7 @@ export default {
         resetTimeUtc: "00:00",
         exactNeuronUsageAvailableInWorker: false,
         usageDashboard: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        // Console events are emitted, but Cloudflare Logs/Traces retention is not enabled.
         requestTelemetry: {
           enabled: false,
           emittedToConsole: true,
