@@ -304,20 +304,77 @@ function compactSchemaDescriptions(value: unknown, descriptionLimit = 120): unkn
   return compacted;
 }
 
-function compactFallbackTools(tools: unknown): unknown {
-  if (!Array.isArray(tools)) return tools;
-  return tools.map((tool) => {
-    if (typeof tool !== "object" || tool === null) return tool;
-    const compacted = compactSchemaDescriptions(tool, 112) as Record<string, unknown>;
+const GROQ_FALLBACK_MAX_TOOL_CHARS = 5_500;
+const GROQ_FALLBACK_MAX_TOOLS = 12;
+
+function fallbackToolText(tool: unknown): string {
+  if (typeof tool !== "object" || tool === null) return "";
+  const fn = (tool as Record<string, unknown>).function;
+  if (typeof fn !== "object" || fn === null) return "";
+  const record = fn as Record<string, unknown>;
+  return [
+    typeof record.name === "string" ? record.name : "",
+    typeof record.description === "string" ? record.description : "",
+    JSON.stringify(record.parameters ?? {}),
+  ].join(" ").toLowerCase();
+}
+
+function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
+  if (!Array.isArray(tools)) return [];
+  const latestUser = [...messages].reverse().find((message) =>
+    typeof message === "object" && message !== null &&
+    (message as { role?: unknown }).role === "user"
+  ) as Record<string, unknown> | undefined;
+  const userContent = latestUser?.content;
+  const prompt = (typeof userContent === "string"
+    ? userContent
+    : Array.isArray(userContent)
+      ? userContent.map((part) =>
+          typeof part === "object" && part !== null && "text" in part
+            ? String((part as { text?: unknown }).text ?? "")
+            : ""
+        ).join(" ")
+      : "").toLowerCase();
+  const wantsTools = /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
+  if (!wantsTools) return [];
+
+  const words = new Set(prompt.match(/[a-z0-9_]{3,}/g) ?? []);
+  const ranked = tools.map((tool, index) => {
+    const compacted = compactSchemaDescriptions(tool, 80) as Record<string, unknown>;
     const fn = compacted.function;
     if (typeof fn === "object" && fn !== null) {
-      const functionRecord = fn as Record<string, unknown>;
-      if (typeof functionRecord.description === "string" && functionRecord.description.length > 180) {
-        functionRecord.description = functionRecord.description.slice(0, 156) + " [description shortened]";
+      const record = fn as Record<string, unknown>;
+      if (typeof record.description === "string" && record.description.length > 100) {
+        record.description = record.description.slice(0, 76) + " [shortened]";
       }
     }
-    return compacted;
+    const searchable = fallbackToolText(compacted);
+    let score = 0;
+    for (const word of words) {
+      if (searchable.includes(word)) score += word.length >= 7 ? 3 : 1;
+    }
+    const name = typeof fn === "object" && fn !== null
+      ? String((fn as Record<string, unknown>).name ?? "")
+      : "";
+    if (/todo|task|plan/.test(name) && /\b(project|workflow|task|plan|multi.step|steps)\b/.test(prompt)) {
+      score += 20;
+    }
+    return { tool: compacted, index, score, size: JSON.stringify(compacted).length };
   });
+
+  ranked.sort((a, b) => b.score - a.score || a.index - b.index);
+  const selected: typeof ranked = [];
+  let chars = 2;
+  for (const candidate of ranked) {
+    if (selected.length >= GROQ_FALLBACK_MAX_TOOLS) break;
+    if (candidate.size + chars > GROQ_FALLBACK_MAX_TOOL_CHARS) continue;
+    // When tool intent is clear, require a meaningful lexical match rather
+    // than forwarding dozens of unrelated AndroidHarness integrations.
+    if (candidate.score === 0 && selected.length > 0) continue;
+    selected.push(candidate);
+    chars += candidate.size + 1;
+  }
+  return selected.sort((a, b) => a.index - b.index).map((item) => item.tool);
 }
 
 function compactLatestFallbackUserMessage(message: unknown, contentBudget: number): unknown {
@@ -483,7 +540,11 @@ function groqFallbackPayload(
   delete upstream.chat_template_kwargs;
   delete upstream.image;
   if (Array.isArray(upstream.tools)) {
-    upstream.tools = compactFallbackTools(upstream.tools);
+    upstream.tools = selectFallbackTools(upstream.tools, messages);
+    if (upstream.tools.length === 0) {
+      delete upstream.tools;
+      delete upstream.tool_choice;
+    }
   }
 
   const fixedPayload = { ...upstream };
