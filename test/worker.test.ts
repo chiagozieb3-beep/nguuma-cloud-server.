@@ -793,11 +793,12 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
         makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
       );
 
-      expect(response.status).toBe(413);
-      const payload = await response.json() as { error: { type: string; message: string } };
-      expect(payload.error.type).toBe("fallback_request_too_large");
-      expect(payload.error.message).toContain("still too large");
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      const sent = JSON.parse(init.body as string) as { tools?: unknown[]; messages: unknown[] };
+      expect(sent.tools).toBeUndefined();
+      expect(JSON.stringify(sent).length).toBeLessThanOrEqual(9000);
       expect(run).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
