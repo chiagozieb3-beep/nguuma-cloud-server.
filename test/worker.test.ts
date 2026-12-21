@@ -86,7 +86,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
         fallbackHistoryCompaction: boolean;
         fallbackWholeRequestMaxChars: number;
         fallbackEstimatedCharsPerInputToken: number;
-        fallbackToolSchemaStructurePreserved: boolean;
+        fallbackToolSelection: boolean;
+        fallbackMaxTools: number;
+        fallbackMaxToolChars: number;
         primaryProviderHistoryUnchanged: boolean;
         featureThrottling: boolean;
         thinkingEnabled: boolean;
@@ -109,7 +111,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(payload.safeguards.fallbackHistoryCompaction).toBe(true);
     expect(payload.safeguards.fallbackWholeRequestMaxChars).toBe(9000);
     expect(payload.safeguards.fallbackEstimatedCharsPerInputToken).toBe(2);
-    expect(payload.safeguards.fallbackToolSchemaStructurePreserved).toBe(true);
+    expect(payload.safeguards.fallbackToolSelection).toBe(true);
+    expect(payload.safeguards.fallbackMaxTools).toBe(12);
+    expect(payload.safeguards.fallbackMaxToolChars).toBe(5500);
     expect(payload.safeguards.primaryProviderHistoryUnchanged).toBe(true);
     expect(payload.safeguards.featureThrottling).toBe(false);
     expect(payload.safeguards.thinkingEnabled).toBe(true);
