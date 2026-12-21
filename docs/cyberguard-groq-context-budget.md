@@ -39,3 +39,5 @@ The request cap reduces the input size of each fallback call, but it cannot
 reserve the organisation's shared 7,000 input-tokens-per-minute allowance.
 Other calls can consume that shared quota. A resulting provider HTTP 429 is
 returned without automatic retry to avoid adding quota pressure.
+
+<!-- [deploy-cyberguard] -->
