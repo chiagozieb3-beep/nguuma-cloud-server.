@@ -77,9 +77,12 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const payload = await response.json() as {
       dailyFreeAllocationNeurons: number;
       exactNeuronUsageAvailableInWorker: boolean;
+      requestTelemetry: { enabled: boolean; emittedToConsole: boolean; retained: boolean };
       safeguards: {
         automaticInferenceRetries: boolean;
-        promptHistoryTruncation: boolean;
+        fallbackHistoryCompaction: boolean;
+        fallbackHistoryMaxChars: number;
+        primaryProviderHistoryUnchanged: boolean;
         featureThrottling: boolean;
         thinkingEnabled: boolean;
         imageInputEnabled: boolean;
@@ -91,8 +94,13 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(response.status).toBe(200);
     expect(payload.dailyFreeAllocationNeurons).toBe(10000);
     expect(payload.exactNeuronUsageAvailableInWorker).toBe(false);
+    expect(payload.requestTelemetry.enabled).toBe(false);
+    expect(payload.requestTelemetry.emittedToConsole).toBe(true);
+    expect(payload.requestTelemetry.retained).toBe(false);
     expect(payload.safeguards.automaticInferenceRetries).toBe(false);
-    expect(payload.safeguards.promptHistoryTruncation).toBe(false);
+    expect(payload.safeguards.fallbackHistoryCompaction).toBe(true);
+    expect(payload.safeguards.fallbackHistoryMaxChars).toBe(10000);
+    expect(payload.safeguards.primaryProviderHistoryUnchanged).toBe(true);
     expect(payload.safeguards.featureThrottling).toBe(false);
     expect(payload.safeguards.thinkingEnabled).toBe(true);
     expect(payload.safeguards.imageInputEnabled).toBe(true);
