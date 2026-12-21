@@ -76,6 +76,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     );
     const payload = await response.json() as {
       dailyFreeAllocationNeurons: number;
+      usageCounterResetTimeUtc: string;
+      quotaEnforcementWindow: string;
+      exactQuotaUnlockTimeAvailable: boolean;
       exactNeuronUsageAvailableInWorker: boolean;
       requestTelemetry: { enabled: boolean; emittedToConsole: boolean; retained: boolean };
       safeguards: {
@@ -93,6 +96,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
 
     expect(response.status).toBe(200);
     expect(payload.dailyFreeAllocationNeurons).toBe(10000);
+    expect(payload.usageCounterResetTimeUtc).toBe("00:00");
+    expect(payload.quotaEnforcementWindow).toBe("rolling_24h_after_daily_limit_exceeded");
+    expect(payload.exactQuotaUnlockTimeAvailable).toBe(false);
     expect(payload.exactNeuronUsageAvailableInWorker).toBe(false);
     expect(payload.requestTelemetry.enabled).toBe(false);
     expect(payload.requestTelemetry.emittedToConsole).toBe(true);
@@ -392,8 +398,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(response.status).toBe(429);
     const payload = await response.json() as { error: { type: string; message: string } };
     expect(payload.error.type).toBe("rate_limit_error");
-    expect(payload.error.message).toContain("resets at 00:00 UTC");
-    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(payload.error.message).toContain("rolling 24 hours");
+    expect(payload.error.message).not.toContain("resets at 00:00 UTC");
+    expect(response.headers.get("retry-after")).toBeNull();
     expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
   });
 
