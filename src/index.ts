@@ -335,7 +335,7 @@ function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
             : ""
         ).join(" ")
       : "").toLowerCase();
-  const wantsTools = /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
+  const wantsTools = /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|list|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|workspace|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
   if (!wantsTools) return [];
 
   const words = new Set(prompt.match(/[a-z0-9_]{3,}/g) ?? []);
