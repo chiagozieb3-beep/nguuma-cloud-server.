@@ -84,7 +84,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       safeguards: {
         automaticInferenceRetries: boolean;
         fallbackHistoryCompaction: boolean;
-        fallbackHistoryMaxChars: number;
+        fallbackWholeRequestMaxChars: number;
+        fallbackEstimatedCharsPerInputToken: number;
+        fallbackToolDefinitionsPreserved: boolean;
         primaryProviderHistoryUnchanged: boolean;
         featureThrottling: boolean;
         thinkingEnabled: boolean;
@@ -105,7 +107,9 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     expect(payload.requestTelemetry.retained).toBe(false);
     expect(payload.safeguards.automaticInferenceRetries).toBe(false);
     expect(payload.safeguards.fallbackHistoryCompaction).toBe(true);
-    expect(payload.safeguards.fallbackHistoryMaxChars).toBe(10000);
+    expect(payload.safeguards.fallbackWholeRequestMaxChars).toBe(9000);
+    expect(payload.safeguards.fallbackEstimatedCharsPerInputToken).toBe(2);
+    expect(payload.safeguards.fallbackToolDefinitionsPreserved).toBe(true);
     expect(payload.safeguards.primaryProviderHistoryUnchanged).toBe(true);
     expect(payload.safeguards.featureThrottling).toBe(false);
     expect(payload.safeguards.thinkingEnabled).toBe(true);
@@ -684,6 +688,117 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       expect(sent.tool_choice).toBe("auto");
       expect(JSON.stringify(sentMessages)).not.toContain("reasoning_content");
       expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("budgets messages and tool schemas together while preserving tools and the latest user request", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
+    const longDescription = "Verbose tool documentation ".repeat(700);
+    const latestText = "LATEST-REQUEST-START " + "context ".repeat(3000) + " LATEST-REQUEST-END";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        id: "groq-bounded-request",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "Bounded fallback succeeded." },
+          finish_reason: "stop",
+        }],
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            messages: [
+              { role: "user", content: "old context ".repeat(2500) },
+              { role: "assistant", content: "old answer ".repeat(2500) },
+              { role: "user", content: latestText },
+            ],
+            tools: [{
+              type: "function",
+              function: {
+                name: "safe_scan",
+                description: longDescription,
+                parameters: {
+                  type: "object",
+                  properties: {
+                    target: { type: "string", description: longDescription },
+                  },
+                  required: ["target"],
+                },
+              },
+            }],
+            tool_choice: "auto",
+            stream: false,
+            max_tokens: 512,
+          }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+
+      expect(response.status).toBe(200);
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      const sent = JSON.parse(init.body as string) as {
+        messages: Array<{ role: string; content?: unknown }>;
+        tools: Array<{ function: { name: string; description: string; parameters: { properties: { target: { description: string } } } } }>;
+      };
+      expect(JSON.stringify(sent).length).toBeLessThanOrEqual(9000);
+      expect(sent.tools).toHaveLength(1);
+      expect(sent.tools[0]?.function.name).toBe("safe_scan");
+      expect(sent.tools[0]?.function.description).toContain("description shortened");
+      expect(sent.tools[0]?.function.parameters.properties.target.description).toContain("description shortened");
+      const latest = sent.messages.find((message) => message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.includes("LATEST-REQUEST-START")
+      );
+      expect(latest?.content).toContain("LATEST-REQUEST-END");
+      expect(latest?.content).toContain("Earlier content shortened");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects structurally oversized tool schemas instead of sending an oversized Groq request", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const properties = Object.fromEntries(
+      Array.from({ length: 1200 }, (_, index) => ["parameter_" + index, { type: "string" }]),
+    );
+
+    try {
+      const response = await worker.fetch(
+        new Request("https://example.test/v1/chat/completions", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            messages: [{ role: "user", content: "Use the available tools safely." }],
+            tools: [{
+              type: "function",
+              function: {
+                name: "large_schema_tool",
+                description: "Tool with an intentionally oversized structural schema.",
+                parameters: { type: "object", properties },
+              },
+            }],
+            stream: false,
+          }),
+        }),
+        makeEnv(run, { GROQ_API_KEY: "test-groq-key" }),
+      );
+
+      expect(response.status).toBe(413);
+      const payload = await response.json() as { error: { type: string; message: string } };
+      expect(payload.error.type).toBe("fallback_request_too_large");
+      expect(payload.error.message).toContain("still too large");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(run).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
     }
