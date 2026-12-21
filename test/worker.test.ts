@@ -399,7 +399,8 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     const payload = await response.json() as { error: { type: string; message: string } };
     expect(payload.error.type).toBe("rate_limit_error");
     expect(payload.error.message).toContain("rolling 24 hours");
-    expect(payload.error.message).not.toContain("resets at 00:00 UTC");
+    expect(payload.error.message).toContain("displayed daily counter resets at 00:00 UTC");
+    expect(payload.error.message).not.toContain("It resets at 00:00 UTC; no paid upgrade is required.");
     expect(response.headers.get("retry-after")).toBeNull();
     expect(response.headers.get("x-cyberguard-request-id")).toBeTruthy();
   });
