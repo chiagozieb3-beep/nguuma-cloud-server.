@@ -1,3 +1,4 @@
+// CyberGuard rolling-window quota messaging is covered by the deployment CI suite.
 export interface Env {
   AI?: Ai;
   ANDROIDHARNESS_API_KEY: string;
