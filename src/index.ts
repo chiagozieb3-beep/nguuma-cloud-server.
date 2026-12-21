@@ -563,6 +563,7 @@ export default {
         dailyFreeAllocationNeurons: 10000,
         allocationScope: "shared across the Cloudflare account",
         usageCounterResetTimeUtc: "00:00",
+        // Dashboard display resets daily; enforcement can persist while the rolling 24-hour usage remains over the limit.
         quotaEnforcementWindow: "rolling_24h_after_daily_limit_exceeded",
         exactQuotaUnlockTimeAvailable: false,
         exactNeuronUsageAvailableInWorker: false,
