@@ -578,8 +578,10 @@ export default {
         exactNeuronUsageAvailableInWorker: false,
         usageDashboard: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
         requestTelemetry: {
-          enabled: true,
-          location: "Cloudflare Worker persistent logs",
+          enabled: false,
+          emittedToConsole: true,
+          retained: false,
+          location: "Worker console events; Cloudflare Logs and Traces are disabled",
           events: ["cyberguard_inference_request", "cyberguard_inference_result", "cyberguard_upstream_error"],
           loggedFields: ["requestId", "requestBytes", "messageCount", "imageCount", "imageDataUrlChars", "toolCount", "maxOutputTokens", "streaming", "durationMs", "status"],
           contentLogging: false,
@@ -587,7 +589,9 @@ export default {
         safeguards: {
           automaticInferenceRetries: false,
           automaticProviderFailover: Boolean(env.GROQ_API_KEY),
-          promptHistoryTruncation: false,
+          fallbackHistoryCompaction: true,
+          fallbackHistoryMaxChars: 10000,
+          primaryProviderHistoryUnchanged: true,
           featureThrottling: false,
           modelChanged: false,
           thinkingEnabled: true,
