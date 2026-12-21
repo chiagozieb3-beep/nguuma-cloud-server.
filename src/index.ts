@@ -307,54 +307,228 @@ function groqFallbackPayload(
 }
 
 /**
- * Keep Groq fallback requests inside the free/on-demand input-token budget.
- * Preserve the newest conversation/tool messages in order and never alter the
- * primary Workers AI request. A character budget is deliberately conservative
- * because tokenization varies by language, code, and tool output.
+ * Bound the complete Groq request, not just conversation messages. The
+ * fallback organization's 7k input-tokens/minute allowance is shared, so we
+ * target roughly 4.5k tokens and leave room for other requests in that minute.
+ * JSON characters / 2 is a conservative planning estimate, not exact tokenizer
+ * accounting; the serialized request limit is the enforceable guardrail.
  */
-function compactFallbackMessages(messages: unknown[], maxChars = 10_000): unknown[] {
+const GROQ_FALLBACK_MAX_REQUEST_CHARS = 9_000;
+const GROQ_FALLBACK_ESTIMATED_CHARS_PER_TOKEN = 2;
+
+function compactSchemaDescriptions(value: unknown, descriptionLimit = 120): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => compactSchemaDescriptions(item, descriptionLimit));
+  }
+  if (typeof value !== "object" || value === null) return value;
+
+  const compacted: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (key === "description" && typeof item === "string" && item.length > descriptionLimit) {
+      compacted[key] = item.slice(0, descriptionLimit - 24) + " [description shortened]";
+    } else {
+      compacted[key] = compactSchemaDescriptions(item, descriptionLimit);
+    }
+  }
+  return compacted;
+}
+
+function compactFallbackTools(tools: unknown): unknown {
+  if (!Array.isArray(tools)) return tools;
+  return tools.map((tool) => {
+    if (typeof tool !== "object" || tool === null) return tool;
+    const compacted = compactSchemaDescriptions(tool, 112) as Record<string, unknown>;
+    const fn = compacted.function;
+    if (typeof fn === "object" && fn !== null) {
+      const functionRecord = fn as Record<string, unknown>;
+      if (typeof functionRecord.description === "string" && functionRecord.description.length > 180) {
+        functionRecord.description = functionRecord.description.slice(0, 156) + " [description shortened]";
+      }
+    }
+    return compacted;
+  });
+}
+
+function compactLatestFallbackUserMessage(message: unknown, contentBudget: number): unknown {
+  if (typeof message !== "object" || message === null || !("content" in message)) return message;
+  const copy = { ...(message as Record<string, unknown>) };
+  const content = copy.content;
+  const notice = "[Earlier content shortened to fit the Groq fallback input budget.]";
+
+  const compactText = (value: string, budget: number): string => {
+    if (value.length <= budget) return value;
+    if (budget <= notice.length + 16) return value.slice(-Math.max(0, budget));
+    const available = budget - notice.length - 2;
+    const head = Math.ceil(available * 0.4);
+    const tail = Math.max(0, available - head);
+    return value.slice(0, head) + "\n" + notice + "\n" + value.slice(-tail);
+  };
+
+  if (typeof content === "string") {
+    copy.content = compactText(content, contentBudget);
+    return copy;
+  }
+
+  if (Array.isArray(content)) {
+    // Preserve text first. Images and other parts are retained only when they
+    // fit after the request text; the primary Cloudflare request is unchanged.
+    const selected = new Map<number, unknown>();
+    let remaining = Math.max(0, contentBudget);
+    for (let index = 0; index < content.length; index += 1) {
+      const part = content[index];
+      if (typeof part !== "object" || part === null || !("text" in part)) continue;
+      const textValue = (part as { text?: unknown }).text;
+      if (typeof textValue !== "string") continue;
+      const wrapper = { ...(part as Record<string, unknown>) };
+      const fixedSize = JSON.stringify({ ...wrapper, text: "" }).length;
+      const allowed = Math.max(0, remaining - fixedSize);
+      wrapper.text = compactText(textValue, allowed);
+      const size = JSON.stringify(wrapper).length;
+      if (size <= remaining) {
+        selected.set(index, wrapper);
+        remaining -= size;
+      }
+    }
+    for (let index = 0; index < content.length; index += 1) {
+      if (selected.has(index)) continue;
+      const part = content[index];
+      if (typeof part !== "object" || part === null) continue;
+      const size = JSON.stringify(part).length;
+      if (size <= remaining) {
+        selected.set(index, part);
+        remaining -= size;
+      } else if ("image_url" in part) {
+        const marker = {
+          type: "text",
+          text: "[Image omitted from Groq fallback to stay within its input budget; the primary request was not changed.]",
+        };
+        const markerSize = JSON.stringify(marker).length;
+        if (markerSize <= remaining) {
+          selected.set(index, marker);
+          remaining -= markerSize;
+        }
+      }
+    }
+    copy.content = [...selected.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
+    return copy;
+  }
+
+  // Unknown content shapes are left intact; the final size check will reject
+  // an irreducibly oversized request rather than silently corrupting it.
+  return copy;
+}
+
+/**
+ * Preserve the policy and newest user request, then add recent history while
+ * it fits alongside all other request fields (especially tool definitions).
+ */
+function compactFallbackMessages(
+  messages: unknown[],
+  fixedPayload: Record<string, unknown>,
+  maxChars = GROQ_FALLBACK_MAX_REQUEST_CHARS,
+): unknown[] {
   if (messages.length === 0) return messages;
 
-  // The gateway policy is essential and must never be dropped by compaction.
-  const systemMessage = messages.find((message) =>
+  const systemIndex = messages.findIndex((message) =>
     typeof message === "object" && message !== null &&
     "role" in message && (message as { role?: unknown }).role === "system"
   );
-  const systemSize = systemMessage === undefined ? 0 : JSON.stringify(systemMessage).length;
-  const selected: unknown[] = [];
-  let used = systemSize;
-
+  let latestUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message === systemMessage) continue;
-    let size: number;
-    try {
-      size = JSON.stringify(message).length;
-    } catch {
-      continue;
+    if (typeof message === "object" && message !== null &&
+        "role" in message && (message as { role?: unknown }).role === "user") {
+      latestUserIndex = index;
+      break;
     }
-    if (used + size > maxChars) continue;
-    selected.push(message);
-    used += size;
   }
 
-  selected.reverse();
-  if (systemMessage !== undefined) selected.unshift(systemMessage);
+  const latestIndex = latestUserIndex >= 0 ? latestUserIndex : messages.length - 1;
+  const coreIndices = new Set<number>();
+  if (systemIndex >= 0) coreIndices.add(systemIndex);
+  coreIndices.add(latestIndex);
 
-  // Always retain the newest user request, even if it alone exceeds the budget.
-  if (!selected.some((item) =>
-    typeof item === "object" && item !== null &&
-    "role" in item && (item as { role?: unknown }).role === "user"
-  )) {
-    const latestUser = [...messages].reverse().find((item) =>
-      typeof item === "object" && item !== null &&
-      "role" in item && (item as { role?: unknown }).role === "user"
+  const sizeOf = (indices: number[], replacement?: { index: number; value: unknown }): number => {
+    const orderedIndices = [...indices].sort((a, b) => a - b);
+    const selected = orderedIndices.map((index) =>
+      replacement && replacement.index === index ? replacement.value : messages[index]
     );
-    if (latestUser !== undefined) {
-      selected.push(latestUser);
-    }
+    return JSON.stringify({ ...fixedPayload, messages: selected }).length;
+  };
+
+  const coreIndicesOrdered = [...coreIndices].sort((a, b) => a - b);
+  let latestMessage = messages[latestIndex];
+  let coreSize = sizeOf(coreIndicesOrdered);
+
+  if (coreSize > maxChars && latestUserIndex >= 0) {
+    const systemOnly = systemIndex >= 0 ? [messages[systemIndex]] : [];
+    const emptyLatest = { ...(latestMessage as Record<string, unknown>), content: "" };
+    const baseline = JSON.stringify({ ...fixedPayload, messages: [...systemOnly, emptyLatest] }).length;
+    const contentBudget = Math.max(0, maxChars - baseline - 48);
+    latestMessage = compactLatestFallbackUserMessage(latestMessage, contentBudget);
+    coreSize = sizeOf(coreIndicesOrdered, { index: latestIndex, value: latestMessage });
   }
-  return selected;
+
+  const chosen = new Map<number, unknown>();
+  for (const index of coreIndicesOrdered) {
+    chosen.set(index, index === latestIndex ? latestMessage : messages[index]);
+  }
+
+  // Walk backward from the newest context, but keep the final request ordered.
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (chosen.has(index)) continue;
+    const candidateIndices = [...chosen.keys(), index].sort((a, b) => a - b);
+    if (sizeOf(candidateIndices) <= maxChars) chosen.set(index, messages[index]);
+  }
+
+  return [...chosen.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
+}
+
+function groqFallbackPayload(
+  payload: Record<string, unknown>,
+  messages: unknown[],
+  maxOutputTokens: number,
+  model: string,
+): { payload: Record<string, unknown>; requestChars: number; estimatedInputTokens: number } {
+  const requestedEffort = payload.reasoning_effort;
+  const allowedEfforts = new Set(["none", "default", "low", "medium", "high"]);
+  const reasoningEffort =
+    typeof requestedEffort === "string" && allowedEfforts.has(requestedEffort)
+      ? requestedEffort
+      : "medium";
+  const upstream: Record<string, unknown> = {
+    ...payload,
+    model,
+    messages: sanitizeGroqMessages(messages),
+    stream: payload.stream === true,
+    max_completion_tokens: maxOutputTokens,
+    reasoning_effort: reasoningEffort,
+    // Groq requires a non-raw format when tools or JSON mode are enabled.
+    // Parsed mode retains reasoning as a separate delta/message field.
+    reasoning_format: "parsed",
+  };
+  delete upstream.max_tokens;
+  delete upstream.chat_template_kwargs;
+  delete upstream.image;
+  if (Array.isArray(upstream.tools)) {
+    upstream.tools = compactFallbackTools(upstream.tools);
+  }
+
+  const fixedPayload = { ...upstream };
+  delete fixedPayload.messages;
+  const compactedMessages = compactFallbackMessages(
+    sanitizeGroqMessages(messages),
+    fixedPayload,
+    GROQ_FALLBACK_MAX_REQUEST_CHARS,
+  );
+  upstream.messages = compactedMessages;
+
+  const requestChars = JSON.stringify(upstream).length;
+  return {
+    payload: upstream,
+    requestChars,
+    estimatedInputTokens: Math.ceil(requestChars / GROQ_FALLBACK_ESTIMATED_CHARS_PER_TOKEN),
+  };
 }
 
 async function groqFallbackResponse(
@@ -367,13 +541,38 @@ async function groqFallbackResponse(
 ): Promise<Response> {
   const model = env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
   const wantsStream = payload.stream === true;
-  const upstreamPayload = groqFallbackPayload(
+  const fallback = groqFallbackPayload(
     payload,
-    compactFallbackMessages(withSystemPolicy(payload.messages as unknown[])),
+    withSystemPolicy(payload.messages as unknown[]),
     maxOutputTokens,
     model,
   );
+  const upstreamPayload = fallback.payload;
   const startedAt = Date.now();
+
+  console.info("cyberguard_fallback_compaction", JSON.stringify({
+    requestId,
+    provider: "groq",
+    requestChars: fallback.requestChars,
+    estimatedInputTokens: fallback.estimatedInputTokens,
+    maxRequestChars: GROQ_FALLBACK_MAX_REQUEST_CHARS,
+    messageCount: Array.isArray(upstreamPayload.messages) ? upstreamPayload.messages.length : 0,
+    toolCount: Array.isArray(upstreamPayload.tools) ? upstreamPayload.tools.length : 0,
+  }));
+
+  if (fallback.requestChars > GROQ_FALLBACK_MAX_REQUEST_CHARS) {
+    return withResponseHeaders(json({
+      error: {
+        message: "The Groq fallback request is still too large after safe context compaction. Shorten the current request or reduce the number of active tool definitions, then retry.",
+        type: "fallback_request_too_large",
+        provider: "groq",
+        detail: "Compacted request is " + fallback.requestChars + " characters; the safe limit is " + GROQ_FALLBACK_MAX_REQUEST_CHARS + ".",
+      },
+    }, 413), {
+      "x-cyberguard-request-id": requestId,
+      "x-cyberguard-provider": "groq",
+    });
+  }
 
   console.warn("cyberguard_provider_failover", JSON.stringify({
     ...telemetry,
@@ -584,6 +783,9 @@ export default {
           automaticProviderFailover: Boolean(env.GROQ_API_KEY),
           fallbackHistoryCompaction: true,
           fallbackHistoryMaxChars: 10000,
+          fallbackWholeRequestMaxChars: GROQ_FALLBACK_MAX_REQUEST_CHARS,
+          fallbackEstimatedCharsPerInputToken: GROQ_FALLBACK_ESTIMATED_CHARS_PER_TOKEN,
+          fallbackToolDefinitionsPreserved: true,
           primaryProviderHistoryUnchanged: true,
           featureThrottling: false,
           modelChanged: false,
