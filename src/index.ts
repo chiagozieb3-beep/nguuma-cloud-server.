@@ -335,10 +335,26 @@ function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
             : ""
         ).join(" ")
       : "").toLowerCase();
-  const wantsTools = /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|list|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|workspace|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
+  const wantsTools = requestedToolNames.size > 0 || /\b(use|run|execute|call|inspect|analy[sz]e|scan|test|check|find|search|list|read|write|create|update|delete|build|deploy|install|open|fetch|browse|investigate|debug|fix|modify|automate|device|workspace|file|repo|repository|code|apk|project|workflow|task|plan)\b/.test(prompt);
   if (!wantsTools) return [];
 
   const words = new Set(prompt.match(/[a-z0-9_]{3,}/g) ?? []);
+  const requestedToolNames = new Set<string>();
+  for (const message of messages) {
+    if (typeof message !== "object" || message === null ||
+        (message as { role?: unknown }).role !== "assistant" ||
+        !("tool_calls" in message)) continue;
+    const calls = (message as { tool_calls?: unknown }).tool_calls;
+    if (!Array.isArray(calls)) continue;
+    for (const call of calls) {
+      if (typeof call !== "object" || call === null || !("function" in call)) continue;
+      const fn = (call as { function?: unknown }).function;
+      if (typeof fn === "object" && fn !== null && "name" in fn) {
+        const name = (fn as { name?: unknown }).name;
+        if (typeof name === "string") requestedToolNames.add(name);
+      }
+    }
+  }
   const ranked = tools.map((tool, index) => {
     const compacted = compactSchemaDescriptions(tool, 80) as Record<string, unknown>;
     const fn = compacted.function;
@@ -356,6 +372,7 @@ function selectFallbackTools(tools: unknown, messages: unknown[]): unknown[] {
     const name = typeof fn === "object" && fn !== null
       ? String((fn as Record<string, unknown>).name ?? "")
       : "";
+    if (requestedToolNames.has(name)) score += 1000;
     if (/todo|task|plan/.test(name) && /\b(project|workflow|task|plan|multi.step|steps)\b/.test(prompt)) {
       score += 20;
     }
