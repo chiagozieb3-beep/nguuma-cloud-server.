@@ -117,18 +117,6 @@ function withResponseHeaders(response: Response, additions: Record<string, strin
   });
 }
 
-function nextUtcResetRetryAfter(now = new Date()): number {
-  const nextReset = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate() + 1,
-    0,
-    0,
-    0,
-  );
-  return Math.max(1, Math.ceil((nextReset - now.getTime()) / 1000));
-}
-
 function requestUsageMetadata(
   payload: Record<string, unknown>,
   requestBytes: number,
@@ -574,7 +562,9 @@ export default {
         provider: "Cloudflare Workers AI",
         dailyFreeAllocationNeurons: 10000,
         allocationScope: "shared across the Cloudflare account",
-        resetTimeUtc: "00:00",
+        usageCounterResetTimeUtc: "00:00",
+        quotaEnforcementWindow: "rolling_24h_after_daily_limit_exceeded",
+        exactQuotaUnlockTimeAvailable: false,
         exactNeuronUsageAvailableInWorker: false,
         usageDashboard: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
         // Console events are emitted, but Cloudflare Logs/Traces retention is not enabled.
@@ -608,7 +598,7 @@ export default {
           endpoint: "https://api.groq.com/openai/v1/chat/completions",
         },
         providerOrder: ["Cloudflare Workers AI", "Groq"],
-        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates. When configured, Groq is used only after a recognized Cloudflare quota or capacity failure; the primary provider is not retried. On failover, the submitted conversation history, prompt, attached images and tool schemas are sent to Groq over HTTPS and are then subject to Groq's own privacy terms. Do not include passwords, API keys, tokens or other secrets in prompts.",
+        note: "Neuron totals are account-wide and must be read in the Cloudflare Workers AI dashboard. Token counts and request sizes are diagnostics, not neuron estimates. The displayed daily usage counter resets at 00:00 UTC, but Cloudflare support has clarified that after the account exceeds 10,000 neurons, enforcement can remain blocked while account-wide usage in the prior rolling 24 hours is at or above the limit. This Worker cannot calculate the exact unlock time. When configured, Groq is used only after a recognized Cloudflare quota or capacity failure; the primary provider is not retried. On failover, the submitted conversation history, prompt, attached images and tool schemas are sent to Groq over HTTPS and are then subject to Groq's own privacy terms. Do not include passwords, API keys, tokens or other secrets in prompts.",
       });
     }
     if (url.pathname !== "/v1/chat/completions") {
@@ -743,14 +733,12 @@ export default {
       }
 
       if (quotaExceeded) {
-        const retryAfter = nextUtcResetRetryAfter();
         return withResponseHeaders(json({
           error: {
-            message: "Workers AI's 10,000-neuron daily free allocation is exhausted. It resets at 00:00 UTC; no paid upgrade is required.",
+            message: "Workers AI's 10,000-neuron free allowance has been exceeded. Although the displayed daily counter resets at 00:00 UTC, enforcement may remain blocked while account-wide usage in the prior rolling 24 hours is at or above 10,000 neurons. This Worker cannot calculate the exact unlock time. No automatic retries are performed.",
             type: "rate_limit_error",
           },
         }, 429), {
-          "retry-after": String(retryAfter),
           "x-cyberguard-request-id": requestId,
         });
       }
