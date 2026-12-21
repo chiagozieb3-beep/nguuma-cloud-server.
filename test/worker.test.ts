@@ -700,7 +700,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
   it("budgets messages and tool schemas together while preserving tools and the latest user request", async () => {
     const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
     const longDescription = "Verbose tool documentation ".repeat(700);
-    const latestText = "LATEST-REQUEST-START " + "context ".repeat(3000) + " LATEST-REQUEST-END";
+    const latestText = "Please use safe_scan to scan this authorized lab target. LATEST-REQUEST-START " + "context ".repeat(3000) + " LATEST-REQUEST-END";
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({
         id: "groq-bounded-request",
