@@ -567,7 +567,7 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     }
   });
 
-  it("removes assistant reasoning_content from a 120-message Groq fallback payload without changing history or tools", async () => {
+  it("compacts long Groq fallback history while preserving the latest user request, final tool call, and tool definitions", async () => {
     const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
     const history: Array<Record<string, unknown>> = [];
 
@@ -656,18 +656,14 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
       const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
       const sent = JSON.parse(init.body as string) as Record<string, unknown>;
       const sentMessages = sent.messages as Array<Record<string, unknown>>;
-      expect(sentMessages).toHaveLength(120);
+      expect(sentMessages.length).toBeLessThan(120);
       expect(sentMessages[0]?.role).toBe("system");
       expect(sentMessages[0]?.content).toContain("You are CyberGuard");
-
-      const expectedHistory = history.map((message) => {
-        if (message.role !== "assistant" || !("reasoning_content" in message)) return message;
-        const copy = { ...message };
-        delete copy.reasoning_content;
-        return copy;
-      });
-      expect(sentMessages.slice(1)).toEqual(expectedHistory);
-      expect(sentMessages[119]?.tool_calls).toEqual(history[118]?.tool_calls);
+      expect(sentMessages.some((message) =>
+        message.role === "user" && message.content === "user message 116"
+      )).toBe(true);
+      expect(sentMessages[sentMessages.length - 1]?.tool_calls).toEqual(history[118]?.tool_calls);
+      expect(JSON.stringify(sentMessages).length).toBeLessThanOrEqual(10_000);
       expect(sent.tools).toEqual(tools);
       expect(sent.tool_choice).toBe("auto");
       expect(JSON.stringify(sentMessages)).not.toContain("reasoning_content");
