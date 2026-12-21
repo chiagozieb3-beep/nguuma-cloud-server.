@@ -768,9 +768,18 @@ describe("AndroidHarness cybersecurity AI gateway", () => {
     }
   });
 
-  it("rejects structurally oversized tool schemas instead of sending an oversized Groq request", async () => {
+  it("omits structurally oversized tool schemas instead of sending an oversized Groq request", async () => {
     const run = vi.fn().mockRejectedValue(new Error("daily free allocation exhausted (4006)"));
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        id: "groq-without-oversized-tools",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "I can answer without that oversized tool schema." },
+          finish_reason: "stop",
+        }],
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     const properties = Object.fromEntries(
       Array.from({ length: 1200 }, (_, index) => ["parameter_" + index, { type: "string" }]),
