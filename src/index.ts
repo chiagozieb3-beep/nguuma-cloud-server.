@@ -782,7 +782,6 @@ export default {
           automaticInferenceRetries: false,
           automaticProviderFailover: Boolean(env.GROQ_API_KEY),
           fallbackHistoryCompaction: true,
-          fallbackHistoryMaxChars: 10000,
           fallbackWholeRequestMaxChars: GROQ_FALLBACK_MAX_REQUEST_CHARS,
           fallbackEstimatedCharsPerInputToken: GROQ_FALLBACK_ESTIMATED_CHARS_PER_TOKEN,
           fallbackToolDefinitionsPreserved: true,
